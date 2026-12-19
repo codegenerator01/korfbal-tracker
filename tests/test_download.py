@@ -67,3 +67,14 @@ def test_deno_pad_wordt_doorgegeven():
     runtimes = dl.js_runtimes()
     if runtimes:
         assert Path(runtimes["deno"]["path"]).exists()
+
+
+def test_voortgang_uit_yt_dlp():
+    gemeld = []
+    haak = dl._haak(lambda f, t: gemeld.append((f, t)), interval_s=0)
+    haak({"status": "downloading", "downloaded_bytes": 25, "total_bytes": 100, "speed": 2 * 1024**2, "eta": 75})
+    haak({"status": "downloading", "downloaded_bytes": 50, "total_bytes_estimate": 100})
+    haak({"status": "finished"})
+    assert gemeld[0] == (0.25, "2,0 MB/s · nog 1:15")
+    assert gemeld[1][0] == 0.5
+    assert gemeld[-1][0] == 1.0

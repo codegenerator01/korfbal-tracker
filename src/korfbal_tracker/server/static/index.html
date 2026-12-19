@@ -132,12 +132,12 @@ async function verversVideos() {
   const videos = await api("/api/videos");
   videoTitels = Object.fromEntries(videos.map((v) => [v.id, v.titel]));
   // Niet opnieuw opbouwen als niets veranderd is, anders verdwijnt wat je in een formulier typt.
-  const handtekening = JSON.stringify([videos.map((v) => [v.id, v.status, v.titel]), [...openForms]]);
+  const handtekening = JSON.stringify([videos.map((v) => [v.id, v.status, v.titel, v.voortgang, v.voortgang_tekst]), [...openForms]]);
   if (handtekening === laatsteVideos) return;
   laatsteVideos = handtekening;
   const rijen = videos.map((v) => {
     const statusTekst = v.status === "fout" ? el("span", { class: "fout" }, "Fout: " + (v.fout || "")) :
-      v.status === "downloaden" ? "Bezig met downloaden…" : "Klaar";
+      v.status === "downloaden" ? voortgangBalk(v.voortgang, "Downloaden", v.voortgang_tekst) : "Klaar";
     const knop = el("button", { class: "licht", onclick: () => { openForms.has(v.id) ? openForms.delete(v.id) : openForms.add(v.id); verversVideos(); } }, "Analyseren");
     if (v.status !== "klaar") knop.disabled = true;
     const cel = el("td", {}, el("div", {}, v.titel), v.bron && v.bron !== "upload" ? el("div", { class: "stil" }, v.bron) : null);
@@ -145,6 +145,13 @@ async function verversVideos() {
     return el("tr", {}, cel, el("td", {}, statusTekst), el("td", {}, knop));
   });
   $("#videos").replaceChildren(...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 3, class: "stil" }, "Nog geen video's."))]));
+}
+
+function voortgangBalk(fractie, label, extra) {
+  const pct = Math.round((fractie || 0) * 100);
+  return el("div", {},
+    el("div", { class: "stil" }, `${label} · ${pct}%${extra ? " · " + extra : ""}`),
+    el("div", { class: "balk" }, el("div", { style: `width:${pct}%` })));
 }
 
 function analyseForm(videoId) {
@@ -181,6 +188,15 @@ function resultaatBlok(j) {
   );
 }
 
+function resterend(j) {
+  // Schatting van de resterende tijd uit de verstreken tijd en de voortgang.
+  if (!j.gestart || !j.voortgang || j.voortgang < 0.05) return null;
+  const verstreken = Date.now() / 1000 - j.gestart;
+  const rest = Math.max(0, Math.round(verstreken * (1 - j.voortgang) / j.voortgang));
+  const m = Math.floor(rest / 60), s = rest % 60;
+  return m >= 60 ? `nog ca. ${Math.floor(m / 60)} u ${m % 60} min` : `nog ca. ${m}:${String(s).padStart(2, "0")}`;
+}
+
 async function verversJobs() {
   const jobs = await api("/api/jobs");
   const blokken = jobs.map((j) => {
@@ -189,8 +205,7 @@ async function verversJobs() {
     const deel = inst.eind ? ` · ${Math.round(inst.start / 60)}–${Math.round(inst.eind / 60)} min` : "";
     let midden;
     if (j.status === "wachtrij") midden = el("div", { class: "stil" }, "In de wachtrij: de GPU-pc wordt gewekt.");
-    else if (j.status === "bezig") midden = el("div", {}, el("div", { class: "stil" }, `${j.stap || "bezig"} · ${Math.round(j.voortgang * 100)}%`),
-      el("div", { class: "balk" }, el("div", { style: `width:${Math.round(j.voortgang * 100)}%` })));
+    else if (j.status === "bezig") midden = voortgangBalk(j.voortgang, j.stap || "Bezig", resterend(j));
     else if (j.status === "fout") midden = el("div", { class: "fout" }, "Mislukt: " + (j.fout || "onbekende fout"));
     else {
       const open = openResultaten.has(j.id);

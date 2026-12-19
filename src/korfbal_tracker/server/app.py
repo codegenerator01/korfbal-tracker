@@ -166,8 +166,12 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
 
         def taak():
             try:
-                pad = Path(downloader(v.url, cfg.video_map))
-                db.update_video(vid, bestand=pad.name, status="klaar", titel=v.titel or pad.stem)
+                def voortgang(fractie: float, tekst: str) -> None:
+                    db.update_video(vid, voortgang=fractie, voortgang_tekst=tekst)
+
+                pad = Path(downloader(v.url, cfg.video_map, voortgang=voortgang))
+                db.update_video(vid, bestand=pad.name, status="klaar", titel=v.titel or pad.stem, voortgang=1.0,
+                                voortgang_tekst=None)
             except Exception as e:  # zichtbaar maken in de UI
                 log.exception("Download mislukt")
                 db.update_video(vid, status="fout", fout=str(e)[:500])
@@ -184,6 +188,7 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         with open(doel, "wb") as f:
             shutil.copyfileobj(bestand.file, f, length=8 * 1024 * 1024)
         vid = db.nieuwe_video(titel or doel.stem, "upload", doel.name, "klaar")
+        db.update_video(vid, voortgang=1.0)
         return db.video(vid)
 
     @app.post("/api/videos/{video_id}/analyse")

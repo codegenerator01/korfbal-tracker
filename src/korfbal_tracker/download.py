@@ -15,7 +15,11 @@ mislukken. Drie dingen helpen daartegen:
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
+from typing import Callable
+
+Voortgang = Callable[[float, str], None]
 
 log = logging.getLogger("korfbal.download")
 
@@ -42,7 +46,35 @@ def js_runtimes() -> dict:
         return {}
 
 
-def _opties(map_: Path, max_hoogte: int, clients: list[str] | None) -> dict:
+def _tekst(d: dict) -> str:
+    delen = []
+    if d.get("speed"):
+        delen.append(f"{d['speed'] / 1024**2:.1f} MB/s".replace(".", ","))
+    if d.get("eta") is not None:
+        m, s = divmod(int(d["eta"]), 60)
+        delen.append(f"nog {m}:{s:02d}")
+    return " · ".join(delen)
+
+
+def _haak(voortgang: Voortgang, interval_s: float = 1.0):
+    """Zet yt-dlp-voortgang om naar (fractie, tekst), hooguit eens per seconde."""
+    laatst = [0.0]
+
+    def haak(d: dict) -> None:
+        if d.get("status") == "finished":
+            voortgang(1.0, "afronden")
+            return
+        if d.get("status") != "downloading" or time.monotonic() - laatst[0] < interval_s:
+            return
+        laatst[0] = time.monotonic()
+        totaal = d.get("total_bytes") or d.get("total_bytes_estimate")
+        fractie = d.get("downloaded_bytes", 0) / totaal if totaal else 0.0
+        voortgang(min(fractie, 1.0), _tekst(d))
+
+    return haak
+
+
+def _opties(map_: Path, max_hoogte: int, clients: list[str] | None, voortgang: Voortgang | None = None) -> dict:
     opties = {
         "format": STANDAARD_FORMAAT.replace("1080", str(max_hoogte)),
         "outtmpl": str(map_ / "%(upload_date>%Y-%m-%d)s %(title).80B [%(id)s].%(ext)s"),
@@ -55,12 +87,15 @@ def _opties(map_: Path, max_hoogte: int, clients: list[str] | None) -> dict:
     runtimes = js_runtimes()
     if runtimes:
         opties["js_runtimes"] = runtimes
+    if voortgang:
+        opties["progress_hooks"] = [_haak(voortgang)]
     if clients:
         opties["extractor_args"] = {"youtube": {"player_client": clients}}
     return opties
 
 
-def download(url: str, map_: Path = Path("data/videos"), max_hoogte: int = 1080) -> Path:
+def download(url: str, map_: Path = Path("data/videos"), max_hoogte: int = 1080,
+             voortgang: Voortgang | None = None) -> Path:
     """Downloadt één video en geeft het pad van het bestand terug."""
     try:
         import yt_dlp
@@ -73,7 +108,7 @@ def download(url: str, map_: Path = Path("data/videos"), max_hoogte: int = 1080)
     laatste_fout: Exception | None = None
     for clients in CLIENT_POGINGEN:
         try:
-            with yt_dlp.YoutubeDL(_opties(map_, max_hoogte, clients)) as ydl:
+            with yt_dlp.YoutubeDL(_opties(map_, max_hoogte, clients, voortgang)) as ydl:
                 info = ydl.extract_info(url, download=True)
                 return Path(ydl.prepare_filename(info))
         except DownloadError as e:
