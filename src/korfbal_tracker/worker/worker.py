@@ -32,6 +32,32 @@ class Afgebroken(Exception):
     """De Pi wil deze analyse niet meer (verlopen of opnieuw ingepland)."""
 
 
+TIJDELIJKE_STATUS = {502, 503, 504}
+
+
+def met_herhaling(doe: Callable[[], httpx.Response], pogingen: int = 5, wacht_s: float = 1.0,
+                  max_wacht_s: float = 30.0, slaap: Callable[[float], None] = time.sleep) -> httpx.Response:
+    """Voert een verzoek uit en probeert het opnieuw bij netwerkfouten of een tijdelijke serverfout.
+
+    Een gesloten keep-alive-verbinding ("Connection reset by peer") of een Pi die even herstart
+    mag een analyse van een uur niet laten mislukken.
+    """
+    for poging in range(1, pogingen + 1):
+        try:
+            r = doe()
+            if r.status_code not in TIJDELIJKE_STATUS or poging == pogingen:
+                return r
+            reden = f"HTTP {r.status_code}"
+        except httpx.TransportError as e:
+            if poging == pogingen:
+                raise
+            reden = f"{type(e).__name__}: {e}"
+        wacht = min(wacht_s * 2 ** (poging - 1), max_wacht_s)
+        log.warning("Verzoek mislukt (%s), poging %d van %d, opnieuw over %.0f s", reden, poging, pogingen, wacht)
+        slaap(wacht)
+    raise AssertionError("onbereikbaar")
+
+
 def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callable[[float, str], None]) -> dict:
     """Draait de korfbal-pijplijn (fase 0) op de GPU."""
     from dataclasses import asdict
@@ -95,7 +121,15 @@ class Worker:
         voortgang_interval_s: float = 5.0,
         heartbeat_interval_s: float = 20.0,
     ) -> None:
-        self.http = client or httpx.Client(base_url=pi_url.rstrip("/"), timeout=httpx.Timeout(60, connect=10))
+        # Keep-alive korter dan die van uvicorn op de Pi (5 s), zodat we geen verbinding hergebruiken
+        # die de Pi net heeft gesloten. retries=3 herhaalt mislukte verbindingspogingen.
+        self.http = client or httpx.Client(
+            base_url=pi_url.rstrip("/"),
+            timeout=httpx.Timeout(60, connect=10),
+            limits=httpx.Limits(keepalive_expiry=2.0),
+            transport=httpx.HTTPTransport(retries=3),
+        )
+        self.slaap = time.sleep
         self.http.headers["Authorization"] = f"Bearer {token}"
         self.werk_map = Path(werk_map)
         self.busy_bestand = busy_bestand
@@ -111,11 +145,23 @@ class Worker:
     def heartbeat(self, forceer: bool = False) -> None:
         if not forceer and time.time() - self._laatste_heartbeat < self.heartbeat_interval_s:
             return
-        r = self.http.post("/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__})
+        r = met_herhaling(lambda: self.http.post(
+            "/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__}), slaap=self.slaap)
         r.raise_for_status()
         self._laatste_heartbeat = time.time()
 
-    def _haal_video(self, job: dict) -> Path:
+    def _haal_video(self, job: dict, pogingen: int = 5) -> Path:
+        for poging in range(1, pogingen + 1):
+            try:
+                return self._haal_video_eenmaal(job)
+            except httpx.TransportError as e:
+                if poging == pogingen:
+                    raise
+                log.warning("Video ophalen mislukt (%s), poging %d van %d", e, poging, pogingen)
+                self.slaap(min(2 ** poging, 30))
+        raise AssertionError("onbereikbaar")
+
+    def _haal_video_eenmaal(self, job: dict) -> Path:
         cache = self.werk_map / "videos"
         cache.mkdir(parents=True, exist_ok=True)
         pad = cache / Path(job["video_naam"]).name
@@ -131,6 +177,21 @@ class Worker:
             tijdelijk.replace(pad)
         return pad
 
+    def _meld(self, job_id: int, fractie: float, stap: str) -> None:
+        """Meldt voortgang aan de Pi. Alleen 409 (Pi wil de analyse niet meer) stopt de analyse."""
+        try:
+            r = met_herhaling(lambda: self.http.post(
+                f"/api/worker/jobs/{job_id}/progress", json={"voortgang": fractie, "stap": stap}),
+                pogingen=3, slaap=self.slaap)
+        except httpx.TransportError as e:
+            # Een gemiste voortgangsmelding is geen reden om te stoppen: de analyse gaat door.
+            log.warning("Voortgang melden mislukt, analyse gaat door: %s", e)
+            return
+        if r.status_code == 409:
+            raise Afgebroken()
+        if r.is_error:
+            log.warning("Voortgang melden gaf HTTP %s, analyse gaat door", r.status_code)
+
     def _voortgang_melder(self, job_id: int) -> Callable[[float, str], None]:
         laatst = [0.0]
 
@@ -138,10 +199,7 @@ class Worker:
             if time.time() - laatst[0] < self.voortgang_interval_s:
                 return
             laatst[0] = time.time()
-            r = self.http.post(f"/api/worker/jobs/{job_id}/progress", json={"voortgang": fractie, "stap": stap})
-            if r.status_code == 409:
-                raise Afgebroken()
-            r.raise_for_status()
+            self._meld(job_id, fractie, stap)
 
         return meld
 
@@ -175,7 +233,7 @@ class Worker:
     def ronde(self) -> bool:
         """Vraagt één keer om werk en voert het uit. Geeft True als er een analyse was."""
         self.heartbeat()
-        r = self.http.post("/api/worker/next")
+        r = met_herhaling(lambda: self.http.post("/api/worker/next"), slaap=self.slaap)
         r.raise_for_status()
         job = r.json().get("job")
         if not job:
@@ -192,12 +250,15 @@ class Worker:
             if uit_map.exists():
                 shutil.rmtree(uit_map)
             samenvatting = self.analyse(video, uit_map, job.get("instellingen") or {}, melder)
-            self.http.post(f"/api/worker/jobs/{job_id}/progress",
-                           json={"voortgang": 0.99, "stap": "video omzetten en terugsturen"})
+            self._meld(job_id, 0.99, "video omzetten en terugsturen")
             naar_h264(uit_map / "analyse.mp4")
             zip_pad = self._zip(uit_map)
-            r = self.http.post(f"/api/worker/jobs/{job_id}/result", content=self._lees_in_stukken(zip_pad),
-                               headers={"Content-Type": "application/zip"}, timeout=600)
+            # Het resultaat is het waardevolst: vaker en langer opnieuw proberen.
+            r = met_herhaling(lambda: self.http.post(
+                f"/api/worker/jobs/{job_id}/result", content=self._lees_in_stukken(zip_pad),
+                headers={"Content-Type": "application/zip"}, timeout=600), pogingen=8, slaap=self.slaap)
+            if r.status_code == 409:
+                raise Afgebroken()
             r.raise_for_status()
             log.info("Analyse %s klaar: %s", job_id, samenvatting)
             shutil.rmtree(uit_map, ignore_errors=True)
@@ -207,7 +268,8 @@ class Worker:
         except Exception as e:
             log.exception("Analyse %s mislukt", job_id)
             try:
-                self.http.post(f"/api/worker/jobs/{job_id}/fail", json={"fout": f"{type(e).__name__}: {e}"})
+                met_herhaling(lambda: self.http.post(
+                    f"/api/worker/jobs/{job_id}/fail", json={"fout": f"{type(e).__name__}: {e}"}), slaap=self.slaap)
             except httpx.HTTPError:
                 pass
         finally:

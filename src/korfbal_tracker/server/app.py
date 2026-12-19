@@ -37,7 +37,7 @@ MAX_RESULTAAT_BYTES = 8 * 1024**3
 class AnalyseVerzoek(BaseModel):
     start: float = 0.0
     eind: float | None = None
-    stap: int = Field(1, ge=1, le=10)
+    stap: int = Field(2, ge=1, le=10)
     model: str = Field("medium", pattern="^(nano|small|medium|large)$")
 
 

@@ -74,7 +74,13 @@
   <form class="analyse-form">
     <label class="stil">Van <input class="kort" name="start" placeholder="0:00"></label>
     <label class="stil">tot <input class="kort" name="eind" placeholder="einde"></label>
-    <label class="stil">Model <select name="model"><option>nano</option><option>small</option><option selected>medium</option><option>large</option></select></label>
+    <label class="stil">Model <select name="model">
+      <option value="nano">nano (snelst)</option><option value="small">small</option>
+      <option value="medium" selected>medium (aanrader)</option><option value="large">large (traagst)</option>
+    </select></label>
+    <label class="stil">Beelden <select name="stap">
+      <option value="1">elk beeld</option><option value="2" selected>elk 2e (2× sneller)</option><option value="3">elk 3e (3× sneller)</option>
+    </select></label>
     <button type="submit">Start analyse</button>
   </form>
 </template>
@@ -162,7 +168,7 @@ function analyseForm(videoId) {
     try {
       await api(`/api/videos/${videoId}/analyse`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model") }),
+        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")) }),
       });
       openForms.delete(videoId);
       verversAlles();
@@ -213,7 +219,7 @@ async function verversJobs() {
         open ? resultaatBlok(j) : null);
     }
     return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
-      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${deel}`)), midden);
+      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`)), midden);
   });
   // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
   const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], videoTitels]);
