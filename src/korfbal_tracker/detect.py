@@ -7,11 +7,14 @@ korfbalbeelden is getraind (speler, bal, korf, rugnummer).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
 import supervision as sv
+
+log = logging.getLogger("korfbal.detect")
 
 PERSOON = "person"
 BAL = "sports ball"
@@ -77,6 +80,7 @@ class RFDETRDetector:
         self.drempel_speler = drempel_speler
         self.drempel_bal = drempel_bal
         self.fp16 = fp16
+        self.gpu_voorbewerking = True
 
     def _precisie(self):
         """Rekent op de GPU in half precision (FP16): ongeveer twee keer zo snel, nauwelijks minder nauwkeurig."""
@@ -91,20 +95,42 @@ class RFDETRDetector:
     def batch(self, frames: list[np.ndarray]) -> list[FrameDetecties]:
         if not frames:
             return []
-        # supervision leest beelden als BGR (OpenCV), RF-DETR verwacht RGB.
-        rgb = [f[:, :, ::-1].copy() for f in frames]
         drempel = min(self.drempel_speler, self.drempel_bal)
+        invoer = self._naar_gpu(frames) if self.gpu_voorbewerking else None
+        if invoer is None:
+            # supervision leest beelden als BGR (OpenCV), RF-DETR verwacht RGB.
+            invoer = [f[:, :, ::-1].copy() for f in frames]
         try:
             with self._precisie():
-                uitkomst = self.model.predict(rgb, threshold=drempel)
+                uitkomst = self.model.predict(invoer, threshold=drempel, include_source_image=False)
         except RuntimeError:
             if not self.fp16:
                 raise
             self.fp16 = False  # FP16 niet ondersteund: terug naar gewone precisie
-            uitkomst = self.model.predict(rgb, threshold=drempel)
+            uitkomst = self.model.predict(invoer, threshold=drempel, include_source_image=False)
         if not isinstance(uitkomst, list):
             uitkomst = [uitkomst]
         return [self._splits(d) for d in uitkomst]
+
+    def _naar_gpu(self, frames: list[np.ndarray]):
+        """Zet de beelden als uint8 op de GPU en rekent daar om naar RGB en 0..1.
+
+        Anders doet RF-DETR die omzetting op de processor, voor elk beeld op volle grootte
+        (1080p = 25 MB aan floats per beeld). Dat hield de GPU op ~40%.
+        """
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                self.gpu_voorbewerking = False
+                return None
+            blok = torch.from_numpy(np.stack(frames)).pin_memory().to("cuda", non_blocking=True)
+            rgb = blok[..., [2, 1, 0]].permute(0, 3, 1, 2).float().div_(255.0)
+            return list(rgb.unbind(0))
+        except Exception:  # pragma: no cover - alleen op een GPU-pc
+            log.exception("Voorbewerking op de GPU mislukt, terug naar de processor")
+            self.gpu_voorbewerking = False
+            return None
 
     def __call__(self, frame: np.ndarray) -> FrameDetecties:
         return self.batch([frame])[0]
