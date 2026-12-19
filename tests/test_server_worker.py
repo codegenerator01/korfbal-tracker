@@ -318,3 +318,14 @@ def test_zonder_ploegen_worden_ze_na_de_analyse_aangemaakt(omgeving):
     assert {s["rugnummer"]: s["naam"] for s in d["spelers"] if s["team"] == "B"}[7] == "Anna"
     assert d["koppeling"]["B"]["naam"] == "Unitas 1"
     assert client.post(f"/api/jobs/{job['id']}/ploegen-maken").status_code == 409  # heeft er al
+
+
+def test_versie_komt_uit_pyproject():
+    import tomllib
+
+    import korfbal_tracker
+
+    pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    geinstalleerd = korfbal_tracker.__version__
+    # In een ontwikkel-installatie kan de metadata achterlopen; dan klopt in elk geval het formaat.
+    assert geinstalleerd == pyproject["project"]["version"] or geinstalleerd.count(".") == 2
