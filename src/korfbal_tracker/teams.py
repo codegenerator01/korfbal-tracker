@@ -4,7 +4,8 @@ Werkwijze:
 1. Van elk spelerkader nemen we het romp-deel (waar het shirt zit).
 2. Daarvan maken we een kleur-vingerafdruk: een histogram van tint (hue),
    gewogen naar verzadiging, plus de gemiddelde kleur in Lab-ruimte.
-3. K-means deelt alle vingerafdrukken in twee groepen: de twee teams.
+3. K-means deelt alle vingerafdrukken in drie groepen: de twee grootste zijn de
+   teams, een kleine afwijkende derde groep (scheidsrechter) is "geen team".
 4. Wie ver van beide groepen af ligt (scheidsrechter, publiek, wissels in
    trainingspak) krijgt team ONBEKEND.
 
@@ -78,10 +79,34 @@ class TeamIndeler:
             raise ValueError("Te weinig spelers gevonden om teams te leren (minimaal 4 nodig).")
         self._schaler = StandardScaler().fit(kenmerken)
         x = self._schaler.transform(kenmerken)
+        # Eerst drie groepen: twee teams en "de rest" (scheidsrechter, publiek, wissels). Met maar
+        # twee groepen trok de scheidsrechter in zijn witte shirt zelf een team naar zich toe en
+        # kwamen beide echte teams samen in de andere groep.
+        # De twee grootste groepen zijn de teams. De derde is alleen "rest" als hij klein is en
+        # duidelijk anders van kleur; ligt hij dicht bij een team, dan is het een stukje van dat team.
         self._kmeans = KMeans(n_clusters=2, n_init=10, random_state=self.seed).fit(x)
-        afstanden = self._kmeans.transform(x).min(axis=1)
+        self._cluster_team = {0: 0, 1: 1}
+        if len(x) >= 9:
+            drie = KMeans(n_clusters=3, n_init=10, random_state=self.seed).fit(x)
+            groottes = np.bincount(drie.labels_, minlength=3)
+            groot, middel, klein = (int(c) for c in np.argsort(-groottes))
+            c = drie.cluster_centers_
+            tussen_teams = np.linalg.norm(c[groot] - c[middel])
+            naar_team = [np.linalg.norm(c[klein] - c[groot]), np.linalg.norm(c[klein] - c[middel])]
+            if groottes[klein] / len(x) < 0.25 and min(naar_team) > 0.6 * tussen_teams:
+                self._kmeans = drie
+                self._cluster_team = {groot: 0, middel: 1, klein: ONBEKEND}
+        afstand = self._kmeans.transform(x)
+        teams = self._team_clusters()
+        bij_team = np.isin(afstand.argmin(axis=1), teams)
+        afstanden = afstand[:, teams].min(axis=1)[bij_team]
         # Grens voor "hoort bij geen van beide teams": ruim boven de gewone spreiding.
         self._grens = float(np.percentile(afstanden, 90)) * self.uitschieter_factor
+
+    def _team_clusters(self) -> list[int]:
+        """Clusternummers van team 0 en team 1, in die volgorde."""
+        omgekeerd = {t: c for c, t in self._cluster_team.items() if t != ONBEKEND}
+        return [omgekeerd[0], omgekeerd[1]]
 
     def voorspel(self, uitsnedes: list[np.ndarray]) -> np.ndarray:
         if not self.is_getraind:
@@ -90,15 +115,18 @@ class TeamIndeler:
             return np.zeros(0, dtype=int)
         x = self._schaler.transform(np.stack([kleur_kenmerk(u) for u in uitsnedes]))
         afstanden = self._kmeans.transform(x)
-        teams = afstanden.argmin(axis=1)
+        dichtstbij = afstanden.argmin(axis=1)
+        teams = np.full(len(x), ONBEKEND, dtype=int)
+        for cluster, team in self._cluster_team.items():
+            teams[dichtstbij == cluster] = team
         teams[afstanden.min(axis=1) > self._grens] = ONBEKEND
-        return teams.astype(int)
+        return teams
 
     def team_kleuren_bgr(self) -> list[tuple[int, int, int]]:
         """Benadering van de shirtkleur per team (voor tekenen), uit de Lab-mediaan van elk cluster."""
         if not self.is_getraind:
             raise RuntimeError("TeamIndeler is nog niet getraind")
-        centra = self._schaler.inverse_transform(self._kmeans.cluster_centers_)
+        centra = self._schaler.inverse_transform(self._kmeans.cluster_centers_[self._team_clusters()])
         kleuren = []
         for c in centra:
             lab = np.clip(c[TINT_BAKJES : TINT_BAKJES + 3] * 255.0, 0, 255).astype(np.uint8)
@@ -115,7 +143,9 @@ class TrackTeamStemmer:
         self._stemmen: dict[int, Counter] = defaultdict(Counter)
 
     def stem(self, track_id: int, team: int) -> None:
-        if track_id < 0 or team == ONBEKEND:
+        # ONBEKEND telt ook mee: wie meestal "geen team" is (scheidsrechter, publiek) blijft dat,
+        # ook als hij een paar keer per ongeluk op een teamkleur lijkt.
+        if track_id < 0:
             return
         self._stemmen[track_id][team] += 1
 

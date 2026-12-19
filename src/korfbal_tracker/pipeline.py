@@ -143,7 +143,12 @@ def analyseer(
 
     from trackers import ByteTrackTracker
 
-    tracker = ByteTrackTracker(frame_rate=info.fps / inst.stap)
+    # Ruimer dan de standaard: spelers met zekerheid 0,5-0,7 (gedraaid, half bedekt) mogen ook een
+    # track beginnen, en een kwijtgeraakte speler wordt 3 s vastgehouden in plaats van 1 s.
+    # Zo krijgen spelers minder vaak een nieuw volgnummer.
+    fps_analyse = info.fps / inst.stap
+    tracker = ByteTrackTracker(frame_rate=fps_analyse, lost_track_buffer=int(3 * fps_analyse),
+                               track_activation_threshold=0.5, high_conf_det_threshold=0.5)
     stemmer = TrackTeamStemmer()
 
     uit_info = sv.VideoInfo(width=info.width, height=info.height, fps=max(round(info.fps / inst.stap), 1))
@@ -218,6 +223,9 @@ def analyseer(
                         hoogtes = spelers.xyxy[:, 3] - spelers.xyxy[:, 1] if len(spelers) else np.zeros(0)
                         for k in np.argsort(-hoogtes):
                             tid = int(spelers.tracker_id[k])
+                            # Geen team (scheidsrechter, publiek): geen rugnummer lezen.
+                            if teams[k] == ONBEKEND:
+                                continue
                             if gelezen >= inst.max_nummers_per_beeld or not nummers.moet_lezen(tid, nr, nummer_interval):
                                 continue
                             uitsnede = rug_uitsnede(frame, spelers.xyxy[k])

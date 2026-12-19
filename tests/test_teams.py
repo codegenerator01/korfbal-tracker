@@ -68,3 +68,20 @@ def test_tijd_notatie_in_cli():
     assert _tijd("90") == 90
     assert _tijd("1:30") == 90
     assert _tijd("1:00:05") == 3605
+
+
+def test_scheidsrechter_trekt_teams_niet_samen():
+    """Twee op elkaar lijkende donkere teams plus een witte scheidsrechter: de teams moeten
+    gescheiden blijven en de scheidsrechter hoort bij geen van beide."""
+    rng = np.random.default_rng(4)
+    oranje, zwartrood, wit = (30, 90, 200), (30, 30, 120), (235, 235, 235)
+    voorbeelden = ([shirt(oranje, rng) for _ in range(30)] + [shirt(zwartrood, rng) for _ in range(30)]
+                   + [shirt(wit, rng, ruis=6) for _ in range(6)])
+    indeler = TeamIndeler()
+    indeler.train(voorbeelden)
+    a = indeler.voorspel([shirt(oranje, rng) for _ in range(5)])
+    b = indeler.voorspel([shirt(zwartrood, rng) for _ in range(5)])
+    s = indeler.voorspel([shirt(wit, rng, ruis=6) for _ in range(3)])
+    assert len(set(a)) == 1 and len(set(b)) == 1 and a[0] != b[0]
+    assert ONBEKEND not in a and ONBEKEND not in b
+    assert set(s) == {ONBEKEND}
