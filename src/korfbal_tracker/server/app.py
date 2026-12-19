@@ -27,12 +27,14 @@ from pydantic import BaseModel, Field
 from .config import Config
 from .db import Database
 from .annotaties import KLASSEN, exporteer_coco, haal_beelden, kies_beelden, voorinvulling
-from .selectie import lees_spelers, spelers_met_namen, stel_selecties_voor
+from .overlay import (OverlayMaker, foto, lees_correcties, maak_video, pas_toe_op_spelers, schrijf_correcties,
+                      zet_correctie)
+from .selectie import koppel_ploegen, lees_spelers, spelers_met_namen, stel_selecties_voor
 from .wol import wek
 
 log = logging.getLogger("korfbal.server")
 STATIC = Path(__file__).parent / "static"
-RESULTAAT_BESTANDEN = ("analyse.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "spelers.csv", "samenvatting.json")
+RESULTAAT_BESTANDEN = ("analyse.mp4", "analyse_origineel.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "spelers.csv", "samenvatting.json")
 MAX_RESULTAAT_BYTES = 8 * 1024**3
 
 
@@ -71,6 +73,12 @@ class PloegVerzoek(BaseModel):
 
 class SpelerVerzoek(BaseModel):
     naam: str = Field("", max_length=80)  # leeg mag: nummer bekend, naam nog niet
+
+
+class CorrectieVerzoek(BaseModel):
+    team: str | None = Field(None, pattern="^(A|B|\\?|x)$")
+    rugnummer: int | None = Field(None, ge=0, le=99)
+    geen_nummer: bool = False  # expliciet "heeft geen nummer"
 
 
 class YoutubeVerzoek(BaseModel):
@@ -148,6 +156,7 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
     cfg.maak_mappen()
     db = Database(cfg.database)
     wekker = Wekker(cfg, db, wek_functie)
+    overlay = OverlayMaker()
 
     @asynccontextmanager
     async def levensloop(_app):
@@ -157,7 +166,7 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         wekker.stop()
 
     app = FastAPI(title="Korfbal tracker", lifespan=levensloop)
-    app.state.cfg, app.state.db, app.state.wekker = cfg, db, wekker
+    app.state.cfg, app.state.db, app.state.wekker, app.state.overlay = cfg, db, wekker, overlay
 
     if downloader is None:
         from ..download import download as downloader
@@ -361,7 +370,11 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
 
     @app.get("/api/jobs")
     def jobs():
-        return db.jobs()
+        uit = db.jobs()
+        for j in uit:
+            j["video_opnieuw"] = overlay.openbaar(j["id"])
+            j["heeft_origineel"] = (cfg.resultaat_map / str(j["id"]) / "analyse_origineel.mp4").exists()
+        return uit
 
     @app.get("/api/jobs/{job_id}/spelers")
     def job_spelers(job_id: int):
@@ -369,10 +382,91 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         pad = cfg.resultaat_map / str(job_id) / "spelers.csv"
         if not job or not pad.exists():
             raise HTTPException(404, "Geen spelers voor deze analyse")
-        ploegen = [p for p in (db.ploeg(i) for i in job["instellingen"].get("ploegen") or []) if p]
-        uit = spelers_met_namen(lees_spelers(pad), ploegen)
+        map_ = cfg.resultaat_map / str(job_id)
+        correcties = lees_correcties(map_)
+        uit = spelers_met_namen(pas_toe_op_spelers(lees_spelers(pad), correcties), _ploegen_van(job))
         uit["fps"] = (job.get("samenvatting") or {}).get("fps")
+        uit["tracks"] = correcties["tracks"]
         return uit
+
+    def _ploegen_van(job: dict) -> list[dict]:
+        return [p for p in (db.ploeg(i) for i in job["instellingen"].get("ploegen") or []) if p]
+
+    def _job_map(job_id: int) -> tuple[dict, Path]:
+        job = db.job(job_id)
+        map_ = cfg.resultaat_map / str(job_id)
+        if not job or not (map_ / "detecties.csv").exists():
+            raise HTTPException(404, "Geen resultaat voor deze analyse")
+        return job, map_
+
+    def _bronvideo(job: dict) -> Path:
+        v = db.video(job["video_id"])
+        if not v or not v["bestand"] or not (cfg.video_map / v["bestand"]).exists():
+            raise HTTPException(404, "De bronvideo is er niet meer")
+        return cfg.video_map / v["bestand"]
+
+    @app.get("/api/jobs/{job_id}/correcties")
+    def correcties(job_id: int):
+        return lees_correcties(_job_map(job_id)[1])
+
+    @app.put("/api/jobs/{job_id}/correcties/{soort}/{sleutel}")
+    def zet_correctie_api(job_id: int, soort: str, sleutel: int, v: CorrectieVerzoek):
+        _, map_ = _job_map(job_id)
+        c = lees_correcties(map_)
+        try:
+            zet_correctie(c, soort, sleutel, v.team, v.rugnummer, wis_nummer=v.geen_nummer)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        schrijf_correcties(map_, c)
+        return c
+
+    @app.delete("/api/jobs/{job_id}/correcties/{soort}/{sleutel}")
+    def wis_correctie(job_id: int, soort: str, sleutel: int):
+        _, map_ = _job_map(job_id)
+        c = lees_correcties(map_)
+        try:
+            zet_correctie(c, soort, sleutel, None, None)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        schrijf_correcties(map_, c)
+        return c
+
+    @app.get("/api/jobs/{job_id}/foto/{soort}/{sleutel}.jpg")
+    def foto_api(job_id: int, soort: str, sleutel: int):
+        if soort not in ("spelers", "tracks"):
+            raise HTTPException(404)
+        job, map_ = _job_map(job_id)
+        pad = foto(_bronvideo(job), map_, soort, sleutel)
+        if pad is None:
+            raise HTTPException(404, "Geen beeld van deze speler")
+        return FileResponse(pad, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+    @app.post("/api/jobs/{job_id}/video-opnieuw")
+    def video_opnieuw(job_id: int):
+        job, map_ = _job_map(job_id)
+        bron = _bronvideo(job)
+        if shutil.which("ffmpeg") is None:
+            raise HTTPException(500, "FFmpeg ontbreekt op de Pi: sudo apt install ffmpeg")
+
+        def taak(voortgang, stop):
+            # Namen en kleuren pas bij de start bepalen: dan tellen de laatste correcties mee.
+            j = db.job(job_id) or job
+            spelers = pas_toe_op_spelers(lees_spelers(map_ / "spelers.csv"), lees_correcties(map_)) \
+                if (map_ / "spelers.csv").exists() else []
+            koppeling = koppel_ploegen(spelers, _ploegen_van(j))
+            namen = {(t, s["nummer"]): s["naam"] for t, p in koppeling.items() if p
+                     for s in p["spelers"] if s.get("naam")}
+            ploeg_namen = {t: p["naam"] for t, p in koppeling.items() if p}
+            kleuren = (j.get("samenvatting") or {}).get("team_kleuren") or {}
+            return maak_video(bron, map_, kleuren, namen, ploeg_namen, voortgang, stop)
+
+        overlay.start(job_id, taak)
+        return overlay.openbaar(job_id)
+
+    @app.post("/api/jobs/{job_id}/video-opnieuw/stop")
+    def video_opnieuw_stop(job_id: int):
+        overlay.stop(job_id)
+        return overlay.openbaar(job_id)
 
     def maak_selecties_uit_analyse(job_id: int) -> list[dict]:
         """Maakt twee ploegen met de gelezen rugnummers (namen nog leeg) en koppelt ze aan de analyse."""

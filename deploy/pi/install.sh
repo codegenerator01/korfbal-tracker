@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# FFmpeg: voor YouTube-downloads en om de analysevideo met correcties opnieuw te maken.
+command -v ffmpeg >/dev/null || sudo apt-get install -y -qq ffmpeg
+
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -e ".[pi]"

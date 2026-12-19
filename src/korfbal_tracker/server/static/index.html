@@ -36,6 +36,12 @@
   .cijfers { display:flex; gap:24px; flex-wrap:wrap; }
   .cijfer b { display:block; font-size:20px; }
   .analyse-form { margin-top:8px; }
+  img.foto { height:56px; border-radius:4px; background:#000; display:block; }
+  td.mid { vertical-align:middle; }
+  input.nr { width:56px; }
+  tr.aangepast td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  tr.verborgen { opacity:.45; }
+  .koppel { padding:10px; border:1px dashed var(--lijn); border-radius:8px; }
 </style>
 </head>
 <body>
@@ -135,6 +141,7 @@ const openSpelers = new Set();
 const spelerCache = {};
 let ploegenLijst = [];
 const openResultaten = new Set();
+const alleSpelers = new Set();
 let videoTitels = {};
 let laatsteJobs = "";
 let laatsteVideos = "";
@@ -227,17 +234,52 @@ function resultaatBlok(j) {
       ] : []),
     ),
     s.rugnummers && s.rugnummers.spelers !== undefined ? spelersBlok(j) : null,
-    el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
+    videoOpnieuwBlok(j),
+    el("video", { src: `/resultaten/${j.id}/analyse.mp4${j.video_opnieuw && j.video_opnieuw.klaar_op ? "?v=" + j.video_opnieuw.klaar_op : ""}`, controls: "", preload: "metadata" }),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/korven.csv`, download: "" }, "korven.csv"), " · ",
       ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [el("a", { href: `/resultaten/${j.id}/rugnummers.csv`, download: "" }, "rugnummers.csv"), " · ",
         ...(s.rugnummers.spelers !== undefined ? [el("a", { href: `/resultaten/${j.id}/spelers.csv`, download: "" }, "spelers.csv"), " · "] : [])] : []),
-      el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
+      el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json"),
+      ...(j.heeft_origineel ? [" · ", el("a", { href: `/resultaten/${j.id}/analyse_origineel.mp4`, target: "_blank" }, "originele analysevideo")] : [])),
   );
 }
 
 const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+
+function videoOpnieuwBlok(j) {
+  const st = j.video_opnieuw;
+  const bezig = st && (st.status === "wachtrij" || st.status === "bezig");
+  const knop = el("button", { class: "licht", title: "Tekent de video opnieuw op de Pi met jouw correcties en namen; de GPU-pc is niet nodig", onclick: async () => {
+    try { await api(`/api/jobs/${j.id}/video-opnieuw`, { method: "POST" }); laatsteJobs = ""; verversJobs(); }
+    catch (err) { alert("Starten mislukt: " + err.message); }
+  } }, "Video opnieuw maken met correcties");
+  if (bezig) knop.disabled = true;
+  const stop = bezig ? el("button", { class: "licht", onclick: async () => { await api(`/api/jobs/${j.id}/video-opnieuw/stop`, { method: "POST" }); } }, "Stoppen") : null;
+  let info = null;
+  if (bezig) info = el("span", { class: "stil", id: `vo-${j.id}` }, `${st.status === "wachtrij" ? "wacht" : "bezig"} · ${Math.round(100 * (st.voortgang || 0))}%`);
+  else if (st && st.status === "klaar") info = el("span", { class: "stil" }, `klaar (${mmss(st.duur_s || 0)})${st.resultaat ? ` · balbezit A ${st.resultaat.procent_van_bekend.A}% / B ${st.resultaat.procent_van_bekend.B}%` : ""}`);
+  else if (st && st.status === "fout") info = el("span", { class: "fout" }, st.fout === "gestopt" ? "gestopt" : "mislukt: " + st.fout);
+  return el("div", {}, knop, stop, " ", info);
+}
+
+async function zetCorrectie(j, soort, id, data) {
+  try {
+    await api(`/api/jobs/${j.id}/correcties/${soort}/${id}`, data === null ? { method: "DELETE" }
+      : { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    spelerCache[j.id] = await api(`/api/jobs/${j.id}/spelers`);
+    laatsteJobs = ""; verversJobs();
+  } catch (err) { alert("Opslaan mislukt: " + err.message); }
+}
+
+function teamKeuze(d, waarde, metLeeg) {
+  const naam = (t) => (d.koppeling[t] && d.koppeling[t].naam) || `team ${t}`;
+  const opties = [...(metLeeg ? [["", "team: zoals analyse"]] : []), ["A", naam("A")], ["B", naam("B")], ["?", "geen team (scheids/coach)"], ["x", "geen speler (verbergen)"]];
+  const sel = el("select", {}, ...opties.map(([w, t]) => el("option", { value: w }, t)));
+  sel.value = waarde ?? "";
+  return sel;
+}
 
 function spelersBlok(j) {
   const open = openSpelers.has(j.id);
@@ -245,19 +287,18 @@ function spelersBlok(j) {
     if (open) { openSpelers.delete(j.id); verversJobs(); return; }
     try { spelerCache[j.id] = await api(`/api/jobs/${j.id}/spelers`); openSpelers.add(j.id); verversJobs(); }
     catch (err) { alert("Spelers laden mislukt: " + err.message); }
-  } }, open ? "Verberg spelers" : "Toon spelers");
+  } }, open ? "Verberg spelers" : "Toon spelers en koppelen");
   const d = spelerCache[j.id];
   if (!open || !d) return el("div", {}, knop);
   const fps = d.fps || (j.samenvatting && j.samenvatting.fps) || 25;
   const stap = (j.instellingen && j.instellingen.stap) || 1;
-  const metNummer = d.spelers.filter((p) => p.rugnummer !== null);
-  const zonder = d.spelers.length - metNummer.length;
-  const ploegNaam = (t) => (d.koppeling[t] && d.koppeling[t].naam) || `team ${t}`;
   const kleuren = (j.samenvatting && j.samenvatting.team_kleuren) || {};
   const stip = (t) => kleuren[t] ? el("span", { class: "stip", style: `background:${kleuren[t]}` }) : null;
+  const foto = (soort, id) => el("img", { class: "foto", loading: "lazy", alt: "", src: `/api/jobs/${j.id}/foto/${soort}/${id}.jpg` });
+
   const naamCel = (p) => {
     const ploeg = d.koppeling[p.team];
-    if (!ploeg) return el("span", { class: "stil" }, "geen ploeg");
+    if (!ploeg || p.rugnummer === null) return el("span", { class: "stil" }, ploeg ? "" : (p.team === "A" || p.team === "B") ? "geen ploeg" : "");
     // Naam direct hier invullen: wordt in de selectie van de ploeg bewaard.
     const invoer = el("input", { value: p.naam || "", placeholder: "naam invullen", maxlength: "80" });
     invoer.addEventListener("change", async () => {
@@ -268,19 +309,57 @@ function spelersBlok(j) {
     });
     return invoer;
   };
-  const rijen = metNummer.map((p) => el("tr", {},
-    el("td", {}, stip(p.team), ploegNaam(p.team)), el("td", {}, String(p.rugnummer)),
-    el("td", {}, naamCel(p)),
-    el("td", {}, mmss(p.beelden * stap / fps)), el("td", {}, mmss(p.eerste_beeld / fps))));
+  const rij = (p) => {
+    const team = teamKeuze(d, p.team, false);
+    const nr = el("input", { class: "nr", type: "number", min: "0", max: "99", value: p.rugnummer ?? "", placeholder: "–" });
+    const opslaan = () => zetCorrectie(j, "spelers", p.speler, { team: team.value, rugnummer: nr.value === "" ? null : Number(nr.value), geen_nummer: nr.value === "" });
+    team.addEventListener("change", opslaan);
+    nr.addEventListener("change", opslaan);
+    const terug = p.gecorrigeerd ? el("button", { class: "licht", style: "padding:2px 6px", title: `Terug naar de analyse (${p.team_analyse}${p.rugnummer_analyse !== null ? " nr " + p.rugnummer_analyse : ""})`, onclick: () => zetCorrectie(j, "spelers", p.speler, null) }, "↺") : null;
+    const tracks = (p.tracks || "").split(" ").filter((t) => t);
+    return el("tr", { class: (p.gecorrigeerd ? "aangepast " : "") + (p.team === "x" ? "verborgen" : "") },
+      el("td", {}, foto("spelers", p.speler)),
+      el("td", { class: "mid" }, stip(p.team), team), el("td", { class: "mid" }, nr, terug),
+      el("td", { class: "mid" }, naamCel(p)),
+      el("td", { class: "mid" }, mmss(p.beelden * stap / fps)), el("td", { class: "mid" }, mmss(p.eerste_beeld / fps)),
+      el("td", { class: "mid stil" }, tracks.slice(0, 6).map((t) => "#" + t).join(" ") + (tracks.length > 6 ? ` +${tracks.length - 6}` : "")));
+  };
+
+  const volgorde = [...d.spelers].sort((a, b) => (a.team === "x") - (b.team === "x") || (a.rugnummer === null) - (b.rugnummer === null) || b.beelden - a.beelden);
+  const metNummer = volgorde.filter((p) => p.rugnummer !== null && p.team !== "x");
+  const alle = alleSpelers.has(j.id);
+  const getoond = alle ? volgorde : [...metNummer, ...volgorde.filter((p) => p.rugnummer === null && p.team !== "x").slice(0, 15)];
+  const meer = volgorde.length - getoond.length;
+
+  // Snel koppelen op volgnummer: het #-getal dat je in de video bij een speler ziet.
+  const tNr = el("input", { class: "nr", type: "number", min: "0", placeholder: "57", required: "" });
+  const tTeam = teamKeuze(d, "", true);
+  const tRug = el("input", { class: "nr", type: "number", min: "0", max: "99", placeholder: "nr" });
+  const koppelForm = el("form", { onsubmit: (e) => {
+    e.preventDefault();
+    if (tTeam.value === "" && tRug.value === "") { alert("Kies een team of vul een rugnummer in."); return; }
+    zetCorrectie(j, "tracks", Number(tNr.value), { team: tTeam.value || null, rugnummer: tRug.value === "" ? null : Number(tRug.value) });
+  } }, el("span", {}, "Volgnummer #"), tNr, el("span", {}, "is"), tTeam, el("span", {}, "rugnummer"), tRug, el("button", {}, "Koppelen"));
+  const trackRijen = Object.entries(d.tracks || {}).map(([tid, c]) => el("tr", { class: "aangepast" },
+    el("td", {}, foto("tracks", tid)), el("td", { class: "mid" }, "#" + tid),
+    el("td", { class: "mid" }, c.team ? stip(c.team) : null, !c.team ? "team zoals analyse" : c.team === "?" ? "geen team" : c.team === "x" ? "verborgen" : ((d.koppeling[c.team] && d.koppeling[c.team].naam) || "team " + c.team)),
+    el("td", { class: "mid" }, c.rugnummer !== undefined && c.rugnummer !== null ? "nr " + c.rugnummer : ""),
+    el("td", { class: "mid" }, el("button", { class: "licht", style: "padding:2px 6px", onclick: () => zetCorrectie(j, "tracks", tid, null) }, "Weghalen"))));
+
   const geenPloegen = !d.koppeling.A && !d.koppeling.B;
   const maakKnop = geenPloegen ? el("button", { class: "licht", onclick: async () => {
     try { await api(`/api/jobs/${j.id}/ploegen-maken`, { method: "POST" }); spelerCache[j.id] = await api(`/api/jobs/${j.id}/spelers`); laatsteJobs = ""; verversPloegen(); verversJobs(); }
     catch (err) { alert("Ploegen maken mislukt: " + err.message); }
   } }, "Maak ploegen van deze analyse") : null;
-  return el("div", {}, knop, maakKnop,
-    el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Ploeg"), el("th", {}, "Nr"), el("th", {}, "Naam"), el("th", {}, "Tijd in beeld"), el("th", {}, "Eerst gezien"))),
-      el("tbody", {}, ...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 5, class: "stil" }, "Geen rugnummers gelezen."))]))),
-    zonder ? el("div", { class: "stil" }, `${zonder} stukjes speler zonder leesbaar nummer (te kort, te ver weg of gedraaid).`) : null);
+  return el("div", { style: "display:grid;gap:10px" }, el("div", {}, knop, maakKnop),
+    el("div", { class: "koppel" },
+      el("div", { class: "stil", style: "margin-bottom:6px" }, "Klopt iets niet in de video? Elke speler heeft daar een volgnummer (#57). Koppel dat hier aan het juiste team en rugnummer, of pas hieronder een hele speler aan. Daarna: \"Video opnieuw maken met correcties\"."),
+      koppelForm,
+      trackRijen.length ? el("table", { style: "margin-top:8px" }, el("tbody", {}, ...trackRijen)) : null),
+    el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Team"), el("th", {}, "Nr"), el("th", {}, "Naam"), el("th", {}, "Tijd in beeld"), el("th", {}, "Eerst gezien"), el("th", {}, "Volgnummers"))),
+      el("tbody", {}, ...(getoond.length ? getoond.map(rij) : [el("tr", {}, el("td", { colspan: 7, class: "stil" }, "Geen spelers gevonden."))]))),
+    meer > 0 || alle ? el("button", { class: "licht", onclick: () => { alle ? alleSpelers.delete(j.id) : alleSpelers.add(j.id); laatsteJobs = ""; verversJobs(); } },
+      alle ? "Toon alleen de belangrijkste" : `Toon alle ${volgorde.length} (nog ${meer} korte stukjes zonder nummer of verborgen)`) : null);
 }
 
 function hernoemForm(p) {
@@ -396,7 +475,11 @@ async function verversJobs() {
       midden);
   });
   // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
-  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], [...openSpelers], videoTitels]);
+  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap, j.video_opnieuw && j.video_opnieuw.status, j.heeft_origineel]), [...openResultaten], [...openSpelers], videoTitels]);
+  for (const j of jobs) {  // voortgang van "video opnieuw maken" bijwerken zonder alles opnieuw op te bouwen
+    const vo = document.getElementById(`vo-${j.id}`);
+    if (vo && j.video_opnieuw) vo.textContent = `${j.video_opnieuw.status === "wachtrij" ? "wacht" : "bezig"} · ${Math.round(100 * (j.video_opnieuw.voortgang || 0))}%`;
+  }
   if (handtekening === laatsteJobs) return;
   laatsteJobs = handtekening;
   $("#jobs").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen analyses.")]));
