@@ -17,10 +17,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import cv2
 import numpy as np
 import supervision as sv
 from tqdm import tqdm
 
+from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
 from .teams import ONBEKEND, TeamIndeler, TrackTeamStemmer, romp_uitsnede
 
@@ -52,6 +54,7 @@ class Samenvatting:
     duur_s: float = 0.0
     beelden_per_seconde: float = 0.0
     tracks_per_team: dict[str, int] = field(default_factory=dict)
+    balbezit: dict = field(default_factory=dict)
     instellingen: dict = field(default_factory=dict)
 
 
@@ -120,6 +123,11 @@ def analyseer(
     uit_info = sv.VideoInfo(width=info.width, height=info.height, fps=max(round(info.fps / inst.stap), 1))
     samenvatting = Samenvatting(video=str(video), instellingen=asdict(inst))
     csv_pad = uitvoer_map / "detecties.csv"
+    bezit = Balbezit(fps=info.fps / inst.stap)
+    bezit_csv = open(uitvoer_map / "balbezit.csv", "w", newline="", encoding="utf-8")
+    bezit_schrijver = csv.writer(bezit_csv)
+    bezit_schrijver.writerow(["beeld", "tijd_s", "bal_zichtbaar", "bal_x", "bal_y", "bezitter_track", "bezit_team",
+                              "seconden_weg"])
     video_pad = uitvoer_map / "analyse.mp4"
 
     with open(csv_pad, "w", newline="", encoding="utf-8") as f:
@@ -157,6 +165,14 @@ def analyseer(
                     for xyxy, tid, team, conf in zip(spelers.xyxy, spelers.tracker_id, teams, spelers.confidence):
                         schrijver.writerow([nr, f"{tijd:.2f}", "speler", int(tid), TEAM_NAMEN[int(team)],
                                             *(f"{v:.1f}" for v in xyxy), f"{conf:.3f}"])
+                    status = bezit.update(det.bal.xyxy if len(det.bal) else None, spelers.xyxy,
+                                          spelers.tracker_id, teams)
+                    bezit_schrijver.writerow([
+                        nr, f"{tijd:.2f}", int(status.zichtbaar),
+                        *([f"{v:.1f}" for v in status.positie] if status.positie else ["", ""]),
+                        "" if status.bezitter is None else status.bezitter, TEAM_NAMEN[status.team],
+                        f"{status.seconden_weg:.2f}",
+                    ])
                     if len(det.bal):
                         samenvatting.beelden_met_bal += 1
                         schrijver.writerow([nr, f"{tijd:.2f}", "bal", "", "",
@@ -164,8 +180,9 @@ def analyseer(
                     samenvatting.beelden_geanalyseerd += 1
 
                     if schrijver_thread:
-                        schrijver_thread.schrijf(frame, spelers, teams, det.bal)
+                        schrijver_thread.schrijf(frame, spelers, teams, det.bal, status, bezit.samenvatting()["procent_van_bekend"])
         finally:
+            bezit_csv.close()
             if schrijver_thread:
                 schrijver_thread.sluit()
         samenvatting.duur_s = round(time.monotonic() - begin, 1)
@@ -176,6 +193,7 @@ def analyseer(
     for team in stemmer.alle().values():
         telling[TEAM_NAMEN[team]] += 1
     samenvatting.tracks_per_team = telling
+    samenvatting.balbezit = bezit.samenvatting()
     (uitvoer_map / "samenvatting.json").write_text(
         json.dumps(asdict(samenvatting), indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -216,10 +234,10 @@ class _VideoSchrijver:
             while self._rij.get() is not None:  # leeglopen zodat de hoofdthread niet blijft hangen
                 pass
 
-    def schrijf(self, frame, spelers, teams, bal) -> None:
+    def schrijf(self, frame, spelers, teams, bal, status: BalStatus | None = None, bezit: dict | None = None) -> None:
         if self._fout:
             raise self._fout
-        self._rij.put((frame, spelers, teams, bal))
+        self._rij.put((frame, spelers, teams, bal, status, bezit))
 
     def sluit(self) -> None:
         self._rij.put(None)
@@ -228,7 +246,7 @@ class _VideoSchrijver:
             raise self._fout
 
 
-def _teken(frame, spelers, teams, bal, team_kleuren, kader, label, bal_teken):
+def _teken(frame, spelers, teams, bal, status, bezit, team_kleuren, kader, label, bal_teken):
     beeld = frame.copy()
     for team_nr, kleur in [(0, team_kleuren[0]), (1, team_kleuren[1]), (ONBEKEND, GRIJS)]:
         deel = spelers[teams == team_nr]
@@ -241,4 +259,15 @@ def _teken(frame, spelers, teams, bal, team_kleuren, kader, label, bal_teken):
         beeld = label.annotate(beeld, deel, labels=teksten)
     if len(bal):
         beeld = bal_teken.annotate(beeld, bal)
+    elif status is not None and status.positie is not None:
+        # Bal niet te zien: laatste bekende plek gestippeld, met de laatste bezitter erbij.
+        x, y = (int(v) for v in status.positie)
+        for hoek in range(0, 360, 30):
+            cv2.ellipse(beeld, (x, y), (12, 12), 0, hoek, hoek + 15, (0, 215, 255), 2)
+        tekst = f"laatst bij #{status.bezitter}" if status.bezitter is not None else "laatst gezien"
+        cv2.putText(beeld, tekst, (x + 16, y - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 215, 255), 1, cv2.LINE_AA)
+    if bezit:
+        tekst = f"Balbezit  A {bezit.get('A', 0):.0f}%   B {bezit.get('B', 0):.0f}%"
+        cv2.rectangle(beeld, (10, 10), (310, 42), (0, 0, 0), -1)
+        cv2.putText(beeld, tekst, (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
     return beeld

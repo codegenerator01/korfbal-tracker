@@ -187,9 +187,14 @@ function resultaatBlok(j) {
       el("div", { class: "cijfer" }, el("b", {}, `${balPct}%`), "bal gezien"),
       el("div", { class: "cijfer" }, el("b", {}, `${teams.A ?? 0} / ${teams.B ?? 0}`), "tracks team A / B"),
       el("div", { class: "cijfer" }, el("b", {}, String(teams["?"] ?? 0)), "zonder team"),
+      ...(s.balbezit && s.balbezit.procent_van_bekend ? [
+        el("div", { class: "cijfer" }, el("b", {}, `${s.balbezit.procent_van_bekend.A}% / ${s.balbezit.procent_van_bekend.B}%`), "balbezit A / B"),
+        el("div", { class: "cijfer" }, el("b", {}, `${s.balbezit.procent_van_tijd.onbekend}%`), "bezit onbekend"),
+      ] : []),
     ),
     el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
+      el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
   );
 }
