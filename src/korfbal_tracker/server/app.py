@@ -30,7 +30,7 @@ from .wol import wek
 
 log = logging.getLogger("korfbal.server")
 STATIC = Path(__file__).parent / "static"
-RESULTAAT_BESTANDEN = ("analyse.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "samenvatting.json")
+RESULTAAT_BESTANDEN = ("analyse.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "spelers.csv", "samenvatting.json")
 MAX_RESULTAAT_BYTES = 8 * 1024**3
 
 

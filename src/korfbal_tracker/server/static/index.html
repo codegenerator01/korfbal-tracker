@@ -198,7 +198,10 @@ function resultaatBlok(j) {
         el("div", { class: "cijfer" }, el("b", {}, String(s.korf.beelden_bal_bij_korf)), "beelden bal bij korf"),
       ] : []),
       ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [
-        el("div", { class: "cijfer" }, el("b", {}, `${s.rugnummers.tracks_met_nummer} / ${s.rugnummers.tracks_gelezen}`), "tracks met rugnummer"),
+        ...(s.rugnummers.spelers !== undefined ? [
+          el("div", { class: "cijfer" }, el("b", {}, `${s.rugnummers.spelers_met_nummer} / ${s.rugnummers.spelers}`), "spelers met rugnummer"),
+          el("div", { class: "cijfer" }, el("b", {}, `${s.rugnummers.procent_detecties_met_nummer}%`), "beelden met nummer"),
+        ] : [el("div", { class: "cijfer" }, el("b", {}, `${s.rugnummers.tracks_met_nummer} / ${s.rugnummers.tracks_gelezen}`), "tracks met rugnummer")]),
         el("div", { class: "cijfer" }, el("b", {}, (s.rugnummers.nummers_per_team.A || []).join(", ") || "-"), "nummers team A"),
         el("div", { class: "cijfer" }, el("b", {}, (s.rugnummers.nummers_per_team.B || []).join(", ") || "-"), "nummers team B"),
       ] : []),
@@ -207,7 +210,8 @@ function resultaatBlok(j) {
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/korven.csv`, download: "" }, "korven.csv"), " · ",
-      ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [el("a", { href: `/resultaten/${j.id}/rugnummers.csv`, download: "" }, "rugnummers.csv"), " · "] : []),
+      ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [el("a", { href: `/resultaten/${j.id}/rugnummers.csv`, download: "" }, "rugnummers.csv"), " · ",
+        ...(s.rugnummers.spelers !== undefined ? [el("a", { href: `/resultaten/${j.id}/spelers.csv`, download: "" }, "spelers.csv"), " · "] : [])] : []),
       el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
   );
 }

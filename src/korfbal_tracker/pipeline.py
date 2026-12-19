@@ -25,6 +25,7 @@ from tqdm import tqdm
 from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
 from .korf import Korf, KorfGeheugen, bal_bij_korf
+from .spelers import SpelersGeheugen
 from .rugnummer import RugnummerStemmer, rug_uitsnede
 from .teams import ONBEKEND, TeamIndeler, TrackTeamStemmer, romp_uitsnede
 
@@ -271,6 +272,8 @@ def analyseer(
             "tracks_gelezen": len(overzicht),
             "nummers_per_team": {t: sorted(n) for t, n in per_team.items()},
         }
+        samenvatting.rugnummers.update(_spelersgeheugen(csv_pad, uitvoer_map, nummers, team_per_track,
+                                                        info.fps / inst.stap))
     if korf_detector is not None:
         n = max(samenvatting.beelden_geanalyseerd, 1)
         samenvatting.korf = {
@@ -330,6 +333,35 @@ class _VideoSchrijver:
         self._thread.join()
         if self._fout:
             raise self._fout
+
+
+def _spelersgeheugen(csv_pad: Path, uitvoer_map: Path, nummers: RugnummerStemmer, teams: dict[int, int],
+                     fps: float) -> dict:
+    """Koppelt tracks tot spelers, rekent nummers terug in detecties.csv en schrijft spelers.csv."""
+    geheugen = SpelersGeheugen(fps=fps)
+    geheugen.maak_stukken(csv_pad, nummers.lezingen(), teams)
+    geheugen.koppel()
+    tellingen = geheugen.herschrijf(csv_pad)
+    if (uitvoer_map / "balbezit.csv").exists():
+        geheugen.vul_bezitter_aan(uitvoer_map / "balbezit.csv")
+    spelers = geheugen.spelers()
+    with open(uitvoer_map / "spelers.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["speler", "team", "rugnummer", "tracks", "eerste_beeld", "laatste_beeld", "beelden"])
+        for p in spelers:
+            w.writerow([p["speler"], TEAM_NAMEN[p["team"]], "" if p["rugnummer"] is None else p["rugnummer"],
+                        " ".join(map(str, p["tracks"])), p["eerste_beeld"], p["laatste_beeld"], p["beelden"]])
+    per_team: dict[str, list] = {"A": [], "B": [], "?": []}
+    for p in spelers:
+        if p["rugnummer"] is not None:
+            per_team[TEAM_NAMEN[p["team"]]].append(p["rugnummer"])
+    return {
+        "spelers": len(spelers),
+        "spelers_met_nummer": sum(p["rugnummer"] is not None for p in spelers),
+        "nummers_per_team": {t: sorted(set(n)) for t, n in per_team.items()},
+        "knippen": geheugen.aantal_knippen(),
+        **tellingen,
+    }
 
 
 def _teken(frame, spelers, teams, bal, status, bezit, korven, rugnummers, team_kleuren, kader, label, bal_teken):

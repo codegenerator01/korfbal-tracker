@@ -51,7 +51,8 @@ def test_stemmer_heeft_meerderheid_nodig():
     assert not s.moet_lezen(1, 45, interval=10)  # te kort geleden
     assert s.moet_lezen(1, 60, interval=10)  # 3 van 4 stemmen, nog niet 'genoeg'
     s.gelezen(1, 60, 7)
-    assert not s.moet_lezen(1, 200, interval=10)  # zeker genoeg: niet meer lezen
+    assert not s.moet_lezen(1, 100, interval=10)  # zeker genoeg: veel minder vaak lezen
+    assert s.moet_lezen(1, 110, interval=10)
     s.gelezen(2, 0, None)
     assert s.nummer(2) is None
     assert [r["track_id"] for r in s.overzicht()] == [1]
