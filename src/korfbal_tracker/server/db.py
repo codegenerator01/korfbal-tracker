@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS videos (
     bestand TEXT,              -- pad relatief aan de videomap; leeg zolang het downloaden loopt
     status TEXT NOT NULL,      -- downloaden | klaar | fout
     fout TEXT,
+    voortgang REAL NOT NULL DEFAULT 0,
+    voortgang_tekst TEXT,
     aangemaakt REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -47,6 +49,12 @@ class Database:
         self._lock = threading.Lock()
         with self._lock:
             self._con.executescript(SCHEMA)
+            # Databases van vóór de voortgangsbalk missen deze kolommen.
+            kolommen = {r[1] for r in self._con.execute("PRAGMA table_info(videos)")}
+            if "voortgang" not in kolommen:
+                self._con.execute("ALTER TABLE videos ADD COLUMN voortgang REAL NOT NULL DEFAULT 0")
+            if "voortgang_tekst" not in kolommen:
+                self._con.execute("ALTER TABLE videos ADD COLUMN voortgang_tekst TEXT")
             self._con.commit()
 
     def _q(self, sql: str, args: tuple = ()) -> list[dict]:

@@ -22,7 +22,9 @@ def omgeving(tmp_path):
     gewekt = []
     cfg = Config(data_map=tmp_path / "ssd", worker_token=TOKEN, gpu_mac="aa:bb:cc:dd:ee:ff")
 
-    def nep_download(url, map_):
+    def nep_download(url, map_, voortgang=None):
+        if voortgang:
+            voortgang(0.5, "2,0 MB/s · nog 0:10")
         pad = Path(map_) / "wedstrijd.mp4"
         pad.write_bytes(b"nep-video" * 100)
         return pad
@@ -140,3 +142,39 @@ def test_wekker_wacht_tussen_wekpakketten(omgeving):
     app.state.wekker.laatst_gewekt -= 200
     app.state.wekker.tik()
     assert len(gewekt) == 2
+
+
+def test_downloadvoortgang_zichtbaar_en_oude_database_wordt_bijgewerkt(tmp_path):
+    import sqlite3
+
+    from korfbal_tracker.server.db import Database
+
+    oud = tmp_path / "oud.db"
+    con = sqlite3.connect(oud)
+    con.execute("CREATE TABLE videos (id INTEGER PRIMARY KEY, titel TEXT NOT NULL, bron TEXT, bestand TEXT, "
+                "status TEXT NOT NULL, fout TEXT, aangemaakt REAL NOT NULL)")
+    con.commit()
+    con.close()
+    db = Database(oud)
+    vid = db.nieuwe_video("x", "upload", None, "downloaden")
+    db.update_video(vid, voortgang=0.4, voortgang_tekst="1,0 MB/s")
+    assert db.video(vid)["voortgang"] == 0.4
+
+
+def test_download_meldt_voortgang_aan_de_webapp(tmp_path):
+    gezien = []
+    cfg = Config(data_map=tmp_path / "ssd", worker_token=TOKEN)
+
+    def trage_download(url, map_, voortgang=None):
+        voortgang(0.5, "2,0 MB/s · nog 0:10")
+        gezien.append(app.state.db.videos()[0]["voortgang"])
+        pad = Path(map_) / "w.mp4"
+        pad.write_bytes(b"x")
+        return pad
+
+    app = maak_app(cfg, start_planner=False, downloader=trage_download)
+    client = TestClient(app)
+    client.post("/api/videos/youtube", json={"url": "https://youtu.be/abc"})
+    wacht_op_download(client, None)
+    assert gezien == [0.5]
+    assert client.get("/api/videos").json()[0]["voortgang"] == 1.0
