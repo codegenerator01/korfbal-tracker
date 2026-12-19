@@ -68,10 +68,25 @@ def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callabl
     instellingen = Instellingen(start_s=float(inst.get("start") or 0), eind_s=inst.get("eind"),
                                 stap=int(inst.get("stap") or 1),
                                 batch_grootte=int(os.environ.get("KORFBAL_BATCH", "8")))
-    return asdict(analyseer(video, uit_map, detector, instellingen, voortgang))
+    korf = _korf_detector() if inst.get("korf", True) else None
+    return asdict(analyseer(video, uit_map, detector, instellingen, voortgang, korf_detector=korf))
 
 
 _DETECTORS: dict = {}
+_KORF: list = []
+
+
+def _korf_detector():
+    """Zero-shot korfdetector, één keer geladen. Lukt laden niet, dan gaat de analyse zonder korf door."""
+    if not _KORF:
+        try:
+            from ..korf import STANDAARD_MODEL, KorfDetector
+
+            _KORF.append(KorfDetector(os.environ.get("KORFBAL_KORF_MODEL", STANDAARD_MODEL)))
+        except Exception:
+            log.exception("Korfmodel laden mislukt, analyse gaat door zonder korf")
+            _KORF.append(None)
+    return _KORF[0]
 
 
 def _detector(model: str):
@@ -208,7 +223,7 @@ class Worker:
     def _zip(map_: Path) -> Path:
         pad = map_.with_suffix(".zip")
         with zipfile.ZipFile(pad, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            for naam in ("analyse.mp4", "detecties.csv", "balbezit.csv", "samenvatting.json"):
+            for naam in ("analyse.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "samenvatting.json"):
                 if (map_ / naam).exists():
                     # mp4 comprimeert toch niet; de CSV wel
                     z.write(map_ / naam, naam, compress_type=zipfile.ZIP_STORED if naam.endswith(".mp4") else None)
