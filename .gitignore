@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Modelgewichten en uitvoer (te groot voor git)
+*.pth
+*.pt
+*.onnx
+output/
+runs/
+
+# Video's en geëxporteerde beelden horen niet in git
+*.mp4
+*.mov
+*.mkv
+*.avi
+data/*
+!data/selectie.voorbeeld.csv
