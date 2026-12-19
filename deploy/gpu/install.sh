@@ -21,6 +21,9 @@ python3 -m venv /opt/korfbal-worker/venv
   || /opt/korfbal-worker/venv/bin/pip install torch torchvision
 # --force-reinstall --no-deps: zonder dit ziet pip "al geïnstalleerd" en blijft de oude code staan.
 /opt/korfbal-worker/venv/bin/pip install "/opt/korfbal-worker/src[gpu]"
+# EasyOCR en rfdetr kunnen het gewone opencv-python meetrekken; dat botst met de headless-versie.
+/opt/korfbal-worker/venv/bin/pip uninstall -y opencv-python || true
+/opt/korfbal-worker/venv/bin/pip install --force-reinstall --no-deps opencv-python-headless
 /opt/korfbal-worker/venv/bin/pip install --force-reinstall --no-deps "/opt/korfbal-worker/src"
 
 if [ ! -f /etc/korfbal-worker.env ]; then

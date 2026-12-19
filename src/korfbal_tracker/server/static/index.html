@@ -82,6 +82,7 @@
       <option value="1">elk beeld</option><option value="2" selected>elk 2e (2× sneller)</option><option value="3">elk 3e (3× sneller)</option>
     </select></label>
     <label class="stil"><input type="checkbox" name="korf" checked> Korf zoeken</label>
+    <label class="stil"><input type="checkbox" name="rugnummers" checked> Rugnummers lezen</label>
     <button type="submit">Start analyse</button>
   </form>
 </template>
@@ -169,7 +170,7 @@ function analyseForm(videoId) {
     try {
       await api(`/api/videos/${videoId}/analyse`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")), korf: d.get("korf") === "on" }),
+        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")), korf: d.get("korf") === "on", rugnummers: d.get("rugnummers") === "on" }),
       });
       openForms.delete(videoId);
       verversAlles();
@@ -196,11 +197,17 @@ function resultaatBlok(j) {
         el("div", { class: "cijfer" }, el("b", {}, `${s.korf.procent_beelden_met_korf}%`), "korf in beeld"),
         el("div", { class: "cijfer" }, el("b", {}, String(s.korf.beelden_bal_bij_korf)), "beelden bal bij korf"),
       ] : []),
+      ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [
+        el("div", { class: "cijfer" }, el("b", {}, `${s.rugnummers.tracks_met_nummer} / ${s.rugnummers.tracks_gelezen}`), "tracks met rugnummer"),
+        el("div", { class: "cijfer" }, el("b", {}, (s.rugnummers.nummers_per_team.A || []).join(", ") || "-"), "nummers team A"),
+        el("div", { class: "cijfer" }, el("b", {}, (s.rugnummers.nummers_per_team.B || []).join(", ") || "-"), "nummers team B"),
+      ] : []),
     ),
     el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/korven.csv`, download: "" }, "korven.csv"), " · ",
+      ...(s.rugnummers && s.rugnummers.tracks_gelezen !== undefined ? [el("a", { href: `/resultaten/${j.id}/rugnummers.csv`, download: "" }, "rugnummers.csv"), " · "] : []),
       el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
   );
 }
