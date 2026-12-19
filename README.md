@@ -44,6 +44,14 @@ Het installatiescript voegt in `/usr/local/bin/autosuspend.sh` een regel toe naa
 
 **Gebruik:** plak in de webapp een YouTube-link of upload een video, klik bij de video op *Analyseren*, kies eventueel een fragment, en kijk het resultaat (video met kaders, cijfers en CSV) terug in de webapp.
 
+**YouTube-download geeft "HTTP Error 403: Forbidden"?** YouTube verandert regelmatig iets en yt-dlp moet dan bijgewerkt worden. Het installatiescript doet dat elke maandag automatisch. Direct bijwerken op de Pi:
+
+```bash
+cd ~/korfbal-tracker
+.venv/bin/pip install -U "yt-dlp[default,deno]"
+sudo systemctl restart korfbal-server
+```
+
 De webapp heeft geen inlog. Laat poort 8010 dus alleen op je thuisnetwerk bereikbaar, niet via Cloudflare. De worker-endpoints weigeren verkeer via Cloudflare sowieso.
 
 ## Lokaal draaien op één pc (Windows, NVIDIA-videokaart)

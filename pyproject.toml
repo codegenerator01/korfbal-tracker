@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 # Basis: alleen wat Pi én GPU-pc allebei nodig hebben.
 dependencies = [
-    "yt-dlp>=2026.1",
+    "yt-dlp[default,deno]>=2026.12.12",
 ]
 
 [project.optional-dependencies]
