@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "korfbal-tracker"
-version = "0.3.0"
+version = "0.4.0"
 description = "Korfbalwedstrijden analyseren op basis van video: spelers, teams, bal, assists en goals."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,6 +30,8 @@ gpu = [
     "scikit-learn>=1.5",
     "tqdm>=4.66",
     "httpx>=0.27",
+    "transformers>=4.51",
+    "pillow>=10",
 ]
 dev = ["korfbal-tracker[pi,gpu]", "pytest>=8"]
 

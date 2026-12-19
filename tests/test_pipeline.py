@@ -121,3 +121,21 @@ def test_rfdetr_batch_splitst_spelers_en_bal():
     assert len(resultaat) == 3
     assert len(resultaat[0].spelers) == 1
     assert len(resultaat[0].bal) == 1 and resultaat[0].bal.confidence[0] == 0.5
+
+
+def test_pijplijn_met_korf(tmp_path):
+    from korfbal_tracker.korf import Korf
+
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+    aanroepen = []
+
+    def korf_det(frames):
+        aanroepen.append(len(frames))
+        return [[Korf((150, 20, 170, 40), 0.8)] for _ in frames]
+
+    s = analyseer(video, tmp_path / "uit", NepDetector(), Instellingen(team_leer_beelden=10), korf_detector=korf_det)
+    assert sum(aanroepen) == s.korf["zoekbeurten"] == 8  # 4 s video, 2 keer per seconde
+    assert s.korf["procent_beelden_met_korf"] == 100.0
+    assert s.korf["beelden_bal_bij_korf"] > 0  # de bal start bij de korf
+    assert (tmp_path / "uit" / "korven.csv").read_text().count("\n") == N + 1

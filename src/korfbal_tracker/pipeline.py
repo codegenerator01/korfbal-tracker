@@ -24,6 +24,7 @@ from tqdm import tqdm
 
 from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
+from .korf import Korf, KorfGeheugen, bal_bij_korf
 from .teams import ONBEKEND, TeamIndeler, TrackTeamStemmer, romp_uitsnede
 
 TEAM_NAMEN = {0: "A", 1: "B", ONBEKEND: "?"}
@@ -43,6 +44,8 @@ class Instellingen:
     batch_grootte: int = 8
     """Zoveel beelden tegelijk naar de GPU. Hoger = sneller, tot het GPU-geheugen vol is."""
     voorlees_beelden: int = 64
+    korf_per_seconde: float = 2.0
+    """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
     """Zoveel beelden pakt een aparte thread alvast uit, zodat de GPU niet op de processor wacht."""
 
 
@@ -55,6 +58,7 @@ class Samenvatting:
     beelden_per_seconde: float = 0.0
     tracks_per_team: dict[str, int] = field(default_factory=dict)
     balbezit: dict = field(default_factory=dict)
+    korf: dict = field(default_factory=dict)
     instellingen: dict = field(default_factory=dict)
 
 
@@ -103,7 +107,9 @@ def analyseer(
     detector: Detector,
     inst: Instellingen | None = None,
     voortgang: Voortgang = _geen_voortgang,
+    korf_detector=None,
 ) -> Samenvatting:
+    """Analyseert een video. ``korf_detector`` (optioneel) krijgt een lijst beelden en geeft per beeld korven."""
     inst = inst or Instellingen()
     video = Path(video)
     uitvoer_map = Path(uitvoer_map)
@@ -124,6 +130,12 @@ def analyseer(
     samenvatting = Samenvatting(video=str(video), instellingen=asdict(inst))
     csv_pad = uitvoer_map / "detecties.csv"
     bezit = Balbezit(fps=info.fps / inst.stap)
+    korf_geheugen = KorfGeheugen(fps=info.fps / inst.stap)
+    korf_elk = max(int(round(info.fps / inst.stap / max(inst.korf_per_seconde, 0.01))), 1)
+    korf_tellers = {"beelden_met_korf": 0, "beelden_bal_bij_korf": 0, "zoekbeurten": 0}
+    korf_csv = open(uitvoer_map / "korven.csv", "w", newline="", encoding="utf-8")
+    korf_schrijver = csv.writer(korf_csv)
+    korf_schrijver.writerow(["beeld", "tijd_s", "korf", "x1", "y1", "x2", "y2", "zekerheid", "vers", "bal_bij_korf"])
     bezit_csv = open(uitvoer_map / "balbezit.csv", "w", newline="", encoding="utf-8")
     bezit_schrijver = csv.writer(bezit_csv)
     bezit_schrijver.writerow(["beeld", "tijd_s", "bal_zichtbaar", "bal_x", "bal_y", "bezitter_track", "bezit_team",
@@ -143,7 +155,14 @@ def analyseer(
             i = 0
             for groep in _in_groepen(tqdm(beelden, desc="Analyseren", total=totaal), inst.batch_grootte):
                 voortgang(0.05 + 0.95 * i / totaal, "analyseren")
-                for frame, det in zip(groep, detecteer_batch(detector, groep)):
+                korf_vondsten: dict[int, list[Korf]] = {}
+                if korf_detector is not None:
+                    te_zoeken = [j for j in range(len(groep)) if (i + j) % korf_elk == 0]
+                    if te_zoeken:
+                        for j, korven in zip(te_zoeken, korf_detector([groep[j] for j in te_zoeken])):
+                            korf_vondsten[j] = korven
+                        korf_tellers["zoekbeurten"] += len(te_zoeken)
+                for j, (frame, det) in enumerate(zip(groep, detecteer_batch(detector, groep))):
                     nr = start + i * inst.stap
                     i += 1
                     tijd = nr / info.fps
@@ -173,6 +192,17 @@ def analyseer(
                         "" if status.bezitter is None else status.bezitter, TEAM_NAMEN[status.team],
                         f"{status.seconden_weg:.2f}",
                     ])
+                    if j in korf_vondsten:
+                        korf_geheugen.gezien(korf_vondsten[j])
+                    korven = korf_geheugen.tik() if korf_detector is not None else []
+                    bij_korf = bal_bij_korf(status.positie if status.zichtbaar else None, korven)
+                    if korven:
+                        korf_tellers["beelden_met_korf"] += 1
+                    if bij_korf:
+                        korf_tellers["beelden_bal_bij_korf"] += 1
+                    for k_nr, k in enumerate(korven):
+                        korf_schrijver.writerow([nr, f"{tijd:.2f}", k_nr, *(f"{v:.1f}" for v in k.xyxy),
+                                                 f"{k.zekerheid:.3f}", int(korf_geheugen.vers), int(bij_korf)])
                     if len(det.bal):
                         samenvatting.beelden_met_bal += 1
                         schrijver.writerow([nr, f"{tijd:.2f}", "bal", "", "",
@@ -180,9 +210,11 @@ def analyseer(
                     samenvatting.beelden_geanalyseerd += 1
 
                     if schrijver_thread:
-                        schrijver_thread.schrijf(frame, spelers, teams, det.bal, status, bezit.samenvatting()["procent_van_bekend"])
+                        schrijver_thread.schrijf(frame, spelers, teams, det.bal, status, bezit.samenvatting()["procent_van_bekend"],
+                                                korven)
         finally:
             bezit_csv.close()
+            korf_csv.close()
             if schrijver_thread:
                 schrijver_thread.sluit()
         samenvatting.duur_s = round(time.monotonic() - begin, 1)
@@ -194,6 +226,13 @@ def analyseer(
         telling[TEAM_NAMEN[team]] += 1
     samenvatting.tracks_per_team = telling
     samenvatting.balbezit = bezit.samenvatting()
+    if korf_detector is not None:
+        n = max(samenvatting.beelden_geanalyseerd, 1)
+        samenvatting.korf = {
+            "procent_beelden_met_korf": round(100 * korf_tellers["beelden_met_korf"] / n, 1),
+            "beelden_bal_bij_korf": korf_tellers["beelden_bal_bij_korf"],
+            "zoekbeurten": korf_tellers["zoekbeurten"],
+        }
     (uitvoer_map / "samenvatting.json").write_text(
         json.dumps(asdict(samenvatting), indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -234,10 +273,11 @@ class _VideoSchrijver:
             while self._rij.get() is not None:  # leeglopen zodat de hoofdthread niet blijft hangen
                 pass
 
-    def schrijf(self, frame, spelers, teams, bal, status: BalStatus | None = None, bezit: dict | None = None) -> None:
+    def schrijf(self, frame, spelers, teams, bal, status: BalStatus | None = None, bezit: dict | None = None,
+                korven: list[Korf] | None = None) -> None:
         if self._fout:
             raise self._fout
-        self._rij.put((frame, spelers, teams, bal, status, bezit))
+        self._rij.put((frame, spelers, teams, bal, status, bezit, korven or []))
 
     def sluit(self) -> None:
         self._rij.put(None)
@@ -246,8 +286,12 @@ class _VideoSchrijver:
             raise self._fout
 
 
-def _teken(frame, spelers, teams, bal, status, bezit, team_kleuren, kader, label, bal_teken):
+def _teken(frame, spelers, teams, bal, status, bezit, korven, team_kleuren, kader, label, bal_teken):
     beeld = frame.copy()
+    for k in korven:
+        x1, y1, x2, y2 = (int(v) for v in k.xyxy)
+        cv2.rectangle(beeld, (x1, y1), (x2, y2), (0, 140, 255), 2)
+        cv2.putText(beeld, "korf", (x1, max(y1 - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 140, 255), 1, cv2.LINE_AA)
     for team_nr, kleur in [(0, team_kleuren[0]), (1, team_kleuren[1]), (ONBEKEND, GRIJS)]:
         deel = spelers[teams == team_nr]
         if len(deel) == 0:

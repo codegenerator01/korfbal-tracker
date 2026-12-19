@@ -81,6 +81,7 @@
     <label class="stil">Beelden <select name="stap">
       <option value="1">elk beeld</option><option value="2" selected>elk 2e (2× sneller)</option><option value="3">elk 3e (3× sneller)</option>
     </select></label>
+    <label class="stil"><input type="checkbox" name="korf" checked> Korf zoeken</label>
     <button type="submit">Start analyse</button>
   </form>
 </template>
@@ -168,7 +169,7 @@ function analyseForm(videoId) {
     try {
       await api(`/api/videos/${videoId}/analyse`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")) }),
+        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")), korf: d.get("korf") === "on" }),
       });
       openForms.delete(videoId);
       verversAlles();
@@ -191,10 +192,15 @@ function resultaatBlok(j) {
         el("div", { class: "cijfer" }, el("b", {}, `${s.balbezit.procent_van_bekend.A}% / ${s.balbezit.procent_van_bekend.B}%`), "balbezit A / B"),
         el("div", { class: "cijfer" }, el("b", {}, `${s.balbezit.procent_van_tijd.onbekend}%`), "bezit onbekend"),
       ] : []),
+      ...(s.korf && s.korf.procent_beelden_met_korf !== undefined ? [
+        el("div", { class: "cijfer" }, el("b", {}, `${s.korf.procent_beelden_met_korf}%`), "korf in beeld"),
+        el("div", { class: "cijfer" }, el("b", {}, String(s.korf.beelden_bal_bij_korf)), "beelden bal bij korf"),
+      ] : []),
     ),
     el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
+      el("a", { href: `/resultaten/${j.id}/korven.csv`, download: "" }, "korven.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
   );
 }

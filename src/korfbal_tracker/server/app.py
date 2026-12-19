@@ -30,7 +30,7 @@ from .wol import wek
 
 log = logging.getLogger("korfbal.server")
 STATIC = Path(__file__).parent / "static"
-RESULTAAT_BESTANDEN = ("analyse.mp4", "detecties.csv", "balbezit.csv", "samenvatting.json")
+RESULTAAT_BESTANDEN = ("analyse.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "samenvatting.json")
 MAX_RESULTAAT_BYTES = 8 * 1024**3
 
 
@@ -39,6 +39,7 @@ class AnalyseVerzoek(BaseModel):
     eind: float | None = None
     stap: int = Field(2, ge=1, le=10)
     model: str = Field("medium", pattern="^(nano|small|medium|large)$")
+    korf: bool = True
 
 
 class YoutubeVerzoek(BaseModel):
