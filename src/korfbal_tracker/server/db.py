@@ -124,6 +124,16 @@ class Database:
     def jobs(self) -> list[dict]:
         return [_job(r) for r in self._q("SELECT * FROM jobs ORDER BY id DESC")]
 
+    def stop_job(self, job_id: int) -> bool:
+        """Zet een wachtende of lopende analyse op 'gestopt'. De worker merkt dat bij zijn volgende
+        voortgangsmelding (409) en breekt dan af."""
+        with self._lock:
+            cur = self._con.execute(
+                "UPDATE jobs SET status='gestopt', fout='Gestopt via de webapp', klaar=? "
+                "WHERE id=? AND status IN ('wachtrij','bezig')", (time.time(), job_id))
+            self._con.commit()
+            return cur.rowcount > 0
+
     def verwijder_job(self, job_id: int) -> None:
         self._q("DELETE FROM jobs WHERE id=?", (job_id,))
 

@@ -175,6 +175,8 @@ def analyseer(
         schrijver_thread = _VideoSchrijver(video_pad, uit_info, team_kleuren) if inst.schrijf_video else None
         begin = time.monotonic()
         gpu = None
+        ocr = _OcrWerker(nummer_lezer) if nummer_lezer is not None else None
+        erfgenaam = _NummerErfenis(info.fps)
         try:
             beelden = sv.get_video_frames_generator(str(video), stride=inst.stap, start=start, end=eind,
                                                     prefetch=inst.voorlees_beelden)
@@ -209,7 +211,8 @@ def analyseer(
                     teams = np.array([stemmer.team(int(t)) for t in spelers.tracker_id], dtype=int)
 
                     stopwatch = tijden.wissel(stopwatch, "rugnummers")
-                    if nummer_lezer is not None:
+                    if ocr is not None:
+                        _verwerk_lezingen(ocr.oogst(), nummers, toegestaan)
                         gelezen = 0
                         # Grootste spelers eerst: die zijn het best leesbaar.
                         hoogtes = spelers.xyxy[:, 3] - spelers.xyxy[:, 1] if len(spelers) else np.zeros(0)
@@ -220,11 +223,13 @@ def analyseer(
                             uitsnede = rug_uitsnede(frame, spelers.xyxy[k])
                             if uitsnede is None:
                                 continue
-                            lezing = nummer_lezer(uitsnede)
-                            if lezing and toegestaan is not None and lezing[0] not in toegestaan:
-                                lezing = None  # staat in geen enkele selectie: vrijwel zeker fout gelezen
-                            nummers.gelezen(tid, nr, lezing[0] if lezing else None)
-                            gelezen += 1
+                            # Lezen gebeurt in een eigen thread; is die nog bezig, dan slaan we
+                            # deze lezing over in plaats van de hele analyse te laten wachten.
+                            if ocr.vraag(tid, nr, uitsnede):
+                                nummers.aangevraagd(tid, nr)
+                                gelezen += 1
+                    if ocr is not None:
+                        erfgenaam.tik(nr, spelers, teams, nummers, stemmer)
                     rugnrs = [nummers.nummer(int(t)) for t in spelers.tracker_id]
                     stopwatch = tijden.wissel(stopwatch, "balbezit_csv")
 
@@ -266,6 +271,9 @@ def analyseer(
         finally:
             if gpu is not None:
                 gpu.stop()
+            if ocr is not None:
+                with tijden.meet("rugnummers_afronden"):
+                    _verwerk_lezingen(ocr.sluit(), nummers, toegestaan)
             bezit_csv.close()
             korf_csv.close()
             if schrijver_thread:
@@ -308,12 +316,118 @@ def analyseer(
             "beelden_bal_bij_korf": korf_tellers["beelden_bal_bij_korf"],
             "zoekbeurten": korf_tellers["zoekbeurten"],
         }
+    samenvatting.tijden = tijden.overzicht()
     (uitvoer_map / "samenvatting.json").write_text(
         json.dumps(asdict(samenvatting), indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    samenvatting.tijden = tijden.overzicht()
     log.info("Klaar in %.0f s. Tijd per stap: %s", samenvatting.duur_s, samenvatting.tijden)
     return samenvatting
+
+
+class _NummerErfenis:
+    """Geeft een nieuw volgnummer meteen het rugnummer van de speler die daar net verdween.
+
+    De tracker raakt spelers kwijt (camera draait, speler achter een ander) en geeft ze dan een
+    nieuw volgnummer. Verschijnt binnen 1,5 s een nieuwe track van hetzelfde team op ongeveer
+    dezelfde plek, dan is dat vrijwel zeker dezelfde speler en neemt hij het nummer over.
+    """
+
+    def __init__(self, fps: float, max_gat_s: float = 1.5, max_afstand: float = 3.0, jong_s: float = 2.0) -> None:
+        self.max_gat = fps * max_gat_s
+        self.jong = fps * jong_s
+        self.max_afstand = max_afstand
+        self._eerste: dict[int, int] = {}
+        self._laatst: dict[int, tuple[int, np.ndarray]] = {}
+        self._geerfd_van: set[int] = set()
+
+    def tik(self, nr: int, spelers: sv.Detections, teams: np.ndarray, nummers: RugnummerStemmer,
+            stemmer: TrackTeamStemmer) -> None:
+        zichtbaar = {int(t) for t in spelers.tracker_id}
+        for tid, xyxy in zip(spelers.tracker_id, spelers.xyxy):
+            self._eerste.setdefault(int(tid), nr)
+            self._laatst[int(tid)] = (nr, xyxy)
+        # Verdwenen tracks met een vast nummer, kort geleden voor het laatst gezien.
+        verdwenen = {t: v for t, v in self._laatst.items()
+                     if t not in zichtbaar and nr - v[0] <= self.max_gat and nummers.is_vast(t)
+                     and t not in self._geerfd_van}
+        for t in [t for t, v in self._laatst.items() if nr - v[0] > self.max_gat and t not in zichtbaar]:
+            del self._laatst[t]  # geheugen klein houden
+        if not verdwenen:
+            return
+        in_beeld = {(int(team), nummers.nummer(int(t))) for t, team in zip(spelers.tracker_id, teams)}
+        for tid, xyxy, team in zip(spelers.tracker_id, spelers.xyxy, teams):
+            tid = int(tid)
+            if nummers.is_vast(tid) or team == ONBEKEND or nr - self._eerste[tid] > self.jong:
+                continue
+            hoogte = max(xyxy[3] - xyxy[1], 1.0)
+            midden = np.array([(xyxy[0] + xyxy[2]) / 2, (xyxy[1] + xyxy[3]) / 2])
+            beste = None
+            for t2, (laatst_nr, kader) in verdwenen.items():
+                n2 = nummers.nummer(t2)
+                if stemmer.team(t2) != team or (int(team), n2) in in_beeld:
+                    continue
+                gat = self._eerste[tid] - laatst_nr
+                if gat < 0 or gat > self.max_gat:
+                    continue
+                afstand = np.linalg.norm(midden - [(kader[0] + kader[2]) / 2, (kader[1] + kader[3]) / 2]) / hoogte
+                if afstand <= self.max_afstand and (beste is None or (gat, afstand) < beste[0]):
+                    beste = ((gat, afstand), t2, n2)
+            if beste is not None:
+                nummers.erf(tid, beste[2])
+                self._geerfd_van.add(beste[1])
+                in_beeld.add((int(team), beste[2]))
+
+
+def _verwerk_lezingen(lezingen, nummers: RugnummerStemmer, toegestaan: set | None) -> None:
+    for tid, beeld, lezing in lezingen:
+        if lezing and toegestaan is not None and lezing[0] not in toegestaan:
+            lezing = None  # staat in geen enkele selectie: vrijwel zeker fout gelezen
+        nummers.gelezen(tid, beeld, lezing[0] if lezing else None)
+
+
+class _OcrWerker:
+    """Leest rugnummers in een eigen thread, zodat de hoofdloop niet op de OCR wacht.
+
+    ``vraag`` zet een uitsnede in de rij (en weigert als de rij vol is); ``oogst`` geeft de
+    lezingen die inmiddels klaar zijn; ``sluit`` wacht de rest af en geeft die terug.
+    """
+
+    def __init__(self, lezer, max_rij: int = 32) -> None:
+        self._lezer = lezer
+        self._in: queue.Queue = queue.Queue(maxsize=max_rij)
+        self._uit: queue.SimpleQueue = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._werk, daemon=True)
+        self._thread.start()
+
+    def _werk(self) -> None:
+        while (item := self._in.get()) is not None:
+            tid, beeld, uitsnede = item
+            try:
+                lezing = self._lezer(uitsnede)
+            except Exception:  # één mislukte lezing mag de analyse niet stoppen
+                log.exception("Rugnummer lezen mislukt")
+                lezing = None
+            self._uit.put((tid, beeld, lezing))
+
+    def vraag(self, tid: int, beeld: int, uitsnede) -> bool:
+        try:
+            self._in.put_nowait((tid, beeld, uitsnede))
+            return True
+        except queue.Full:
+            return False
+
+    def oogst(self) -> list:
+        uit = []
+        while True:
+            try:
+                uit.append(self._uit.get_nowait())
+            except queue.Empty:
+                return uit
+
+    def sluit(self) -> list:
+        self._in.put(None)
+        self._thread.join()
+        return self.oogst()
 
 
 class Tijden:

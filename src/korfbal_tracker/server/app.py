@@ -41,7 +41,7 @@ class AnalyseVerzoek(BaseModel):
     eind: float | None = None
     stap: int = Field(2, ge=1, le=10)
     model: str = Field("medium", pattern="^(nano|small|medium|large)$")
-    korf: bool = True
+    korf: bool = False  # zero-shot korf werkt niet goed en is traag; een eigen model vindt de korf zelf
     rugnummers: bool = True
     ploegen: list[int] = Field(default_factory=list, max_length=2)
 
@@ -320,6 +320,14 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         instellingen["toegestane_nummers"] = nummers or None
         job_id = db.nieuwe_job(video_id, instellingen)
         wekker.wek_als_nodig(direct=True)
+        return db.job(job_id)
+
+    @app.post("/api/jobs/{job_id}/stop")
+    def stop_job(job_id: int):
+        if not db.job(job_id):
+            raise HTTPException(404, "Analyse bestaat niet")
+        if not db.stop_job(job_id):
+            raise HTTPException(409, "Deze analyse loopt niet")
         return db.job(job_id)
 
     @app.delete("/api/jobs/{job_id}")

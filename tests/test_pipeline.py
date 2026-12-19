@@ -234,3 +234,28 @@ def test_korf_uit_eigen_model(tmp_path):
 
     s = analyseer(video, tmp_path / "uit", MetKorf(), Instellingen(team_leer_beelden=10))
     assert s.korf["procent_beelden_met_korf"] == 100.0 and s.korf["beelden_bal_bij_korf"] > 0
+
+
+def test_nieuw_volgnummer_neemt_rugnummer_over():
+    from korfbal_tracker.pipeline import _NummerErfenis
+    from korfbal_tracker.rugnummer import RugnummerStemmer
+    from korfbal_tracker.teams import TrackTeamStemmer
+
+    nummers, teams = RugnummerStemmer(), TrackTeamStemmer(min_stemmen=1)
+    for tid, team in ((1, 0), (3, 0), (4, 1)):
+        teams.stem(tid, team)
+    for b in (0, 1, 2):
+        nummers.gelezen(1, b, 7)
+    erf = _NummerErfenis(fps=10)
+
+    def beeld(nr, ids, kaders, team_lijst):
+        d = sv.Detections(xyxy=np.array(kaders, float), tracker_id=np.array(ids))
+        erf.tik(nr, d, np.array(team_lijst), nummers, teams)
+
+    beeld(10, [1], [[100, 100, 140, 200]], [0])
+    # Track 1 verdwijnt; 0,5 s later verschijnen vlakbij track 3 (zelfde team) en track 4 (ander team).
+    beeld(15, [3, 4], [[110, 100, 150, 200], [100, 100, 140, 200]], [0, 1])
+    assert nummers.nummer(3) == 7 and nummers.nummer(4) is None
+    # Ver weg of te laat: geen erfenis.
+    beeld(40, [5], [[900, 100, 940, 200]], [0])
+    assert nummers.nummer(5) is None
