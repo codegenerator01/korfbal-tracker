@@ -66,7 +66,8 @@ def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callabl
 
     detector = _detector(inst.get("model", "medium"))
     instellingen = Instellingen(start_s=float(inst.get("start") or 0), eind_s=inst.get("eind"),
-                                stap=int(inst.get("stap") or 1))
+                                stap=int(inst.get("stap") or 1),
+                                batch_grootte=int(os.environ.get("KORFBAL_BATCH", "8")))
     return asdict(analyseer(video, uit_map, detector, instellingen, voortgang))
 
 

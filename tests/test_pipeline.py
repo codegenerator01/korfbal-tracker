@@ -76,3 +76,46 @@ def test_pijplijn_eind_tot_eind(tmp_path):
     assert sorted(json.loads((uit / "samenvatting.json").read_text())["tracks_per_team"].items()) == [
         ("?", 0), ("A", 2), ("B", 2)
     ]
+
+
+class BatchNepDetector(NepDetector):
+    def __init__(self):
+        super().__init__()
+        self.groepen = []
+
+    def batch(self, frames):
+        self.groepen.append(len(frames))
+        return [self(f) for f in frames]
+
+
+def test_pijplijn_stuurt_beelden_in_batches(tmp_path):
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+    det = BatchNepDetector()
+    s = analyseer(video, tmp_path / "uit", det, Instellingen(team_leer_beelden=10, batch_grootte=8))
+    assert s.beelden_geanalyseerd == N
+    assert max(det.groepen) == 8
+    assert s.beelden_per_seconde > 0
+    assert s.tracks_per_team == {"A": 2, "B": 2, "?": 0}
+
+
+def test_rfdetr_batch_splitst_spelers_en_bal():
+    from korfbal_tracker.detect import RFDETRDetector
+
+    class NepModel:
+        def predict(self, beelden, threshold):
+            assert isinstance(beelden, list)
+            uit = []
+            for _ in beelden:
+                d = sv.Detections(xyxy=np.array([[0, 0, 10, 20], [5, 5, 8, 8], [1, 1, 4, 4]], float),
+                                  confidence=np.array([0.9, 0.5, 0.3]), class_id=np.array([1, 37, 37]))
+                d.data["class_name"] = np.array(["person", "sports ball", "sports ball"])
+                uit.append(d)
+            return uit
+
+    det = object.__new__(RFDETRDetector)
+    det.model, det.drempel_speler, det.drempel_bal, det.fp16 = NepModel(), 0.4, 0.25, False
+    resultaat = det.batch([np.zeros((20, 20, 3), np.uint8)] * 3)
+    assert len(resultaat) == 3
+    assert len(resultaat[0].spelers) == 1
+    assert len(resultaat[0].bal) == 1 and resultaat[0].bal.confidence[0] == 0.5

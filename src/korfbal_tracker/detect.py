@@ -20,9 +20,18 @@ MODELLEN = ("nano", "small", "medium", "large")
 
 
 class Detector(Protocol):
-    """Alles wat per beeld spelers en bal teruggeeft (zo kunnen tests een nep-detector gebruiken)."""
+    """Alles wat per beeld spelers en bal teruggeeft (zo kunnen tests een nep-detector gebruiken).
+
+    Een detector mag ook ``batch(frames)`` hebben: dan stuurt de pijplijn meerdere beelden
+    tegelijk naar de GPU, wat veel sneller is dan één voor één.
+    """
 
     def __call__(self, frame: np.ndarray) -> "FrameDetecties": ...
+
+
+def detecteer_batch(detector: Detector, frames: list[np.ndarray]) -> list["FrameDetecties"]:
+    batch = getattr(detector, "batch", None)
+    return batch(frames) if batch else [detector(f) for f in frames]
 
 
 @dataclass
@@ -51,6 +60,7 @@ class RFDETRDetector:
         drempel_speler: float = 0.4,
         drempel_bal: float = 0.25,
         checkpoint: str | None = None,
+        fp16: bool = True,
     ) -> None:
         import rfdetr
 
@@ -66,13 +76,40 @@ class RFDETRDetector:
         self.model = klasse(**kwargs)
         self.drempel_speler = drempel_speler
         self.drempel_bal = drempel_bal
+        self.fp16 = fp16
+
+    def _precisie(self):
+        """Rekent op de GPU in half precision (FP16): ongeveer twee keer zo snel, nauwelijks minder nauwkeurig."""
+        import contextlib
+
+        import torch
+
+        if self.fp16 and torch.cuda.is_available():
+            return torch.autocast("cuda", dtype=torch.float16)
+        return contextlib.nullcontext()
+
+    def batch(self, frames: list[np.ndarray]) -> list[FrameDetecties]:
+        if not frames:
+            return []
+        # supervision leest beelden als BGR (OpenCV), RF-DETR verwacht RGB.
+        rgb = [f[:, :, ::-1].copy() for f in frames]
+        drempel = min(self.drempel_speler, self.drempel_bal)
+        try:
+            with self._precisie():
+                uitkomst = self.model.predict(rgb, threshold=drempel)
+        except RuntimeError:
+            if not self.fp16:
+                raise
+            self.fp16 = False  # FP16 niet ondersteund: terug naar gewone precisie
+            uitkomst = self.model.predict(rgb, threshold=drempel)
+        if not isinstance(uitkomst, list):
+            uitkomst = [uitkomst]
+        return [self._splits(d) for d in uitkomst]
 
     def __call__(self, frame: np.ndarray) -> FrameDetecties:
-        # supervision leest beelden als BGR (OpenCV), RF-DETR verwacht RGB.
-        rgb = frame[:, :, ::-1].copy()
-        drempel = min(self.drempel_speler, self.drempel_bal)
-        alles = self.model.predict(rgb, threshold=drempel)
+        return self.batch([frame])[0]
 
+    def _splits(self, alles: sv.Detections) -> FrameDetecties:
         spelers = _filter_op_naam(alles, PERSOON)
         spelers = spelers[spelers.confidence >= self.drempel_speler]
 
