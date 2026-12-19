@@ -322,6 +322,35 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         wekker.wek_als_nodig(direct=True)
         return db.job(job_id)
 
+    @app.delete("/api/jobs/{job_id}")
+    def verwijder_job(job_id: int):
+        job = db.job(job_id)
+        if not job:
+            raise HTTPException(404, "Analyse bestaat niet")
+        if job["status"] == "bezig":
+            raise HTTPException(409, "Deze analyse loopt nog; wacht tot hij klaar is")
+        shutil.rmtree(cfg.resultaat_map / str(job_id), ignore_errors=True)
+        db.verwijder_job(job_id)
+        return {"ok": True}
+
+    @app.delete("/api/videos/{video_id}")
+    def verwijder_video(video_id: int):
+        v = db.video(video_id)
+        if not v:
+            raise HTTPException(404, "Video bestaat niet")
+        if v["status"] == "downloaden":
+            raise HTTPException(409, "Deze video wordt nog gedownload")
+        jobs = [j for j in db.jobs() if j["video_id"] == video_id]
+        if any(j["status"] == "bezig" for j in jobs):
+            raise HTTPException(409, "Er loopt nog een analyse van deze video")
+        for j in jobs:
+            shutil.rmtree(cfg.resultaat_map / str(j["id"]), ignore_errors=True)
+        if v.get("bestand"):
+            (cfg.video_map / v["bestand"]).unlink(missing_ok=True)
+        db.verwijder_video(video_id)
+        # Ploegen en geannoteerde beelden blijven staan: die zijn los van de video nog bruikbaar.
+        return {"ok": True, "analyses_verwijderd": len(jobs)}
+
     @app.get("/api/jobs")
     def jobs():
         return db.jobs()
@@ -426,7 +455,9 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
     @app.post("/api/worker/heartbeat", dependencies=[Depends(alleen_worker)])
     def heartbeat(hb: Heartbeat):
         db.zet("worker_info", json.dumps(hb.model_dump()))
-        return {"ok": True, "wachtend": db.aantal_wachtend()}
+        # De lijst met video's laat de worker kopieën van verwijderde video's opruimen.
+        return {"ok": True, "wachtend": db.aantal_wachtend(),
+                "videos": [v["bestand"] for v in db.videos() if v.get("bestand")]}
 
     @app.post("/api/worker/next", dependencies=[Depends(alleen_worker)])
     def volgende():

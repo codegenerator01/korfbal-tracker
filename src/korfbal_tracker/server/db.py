@@ -124,6 +124,13 @@ class Database:
     def jobs(self) -> list[dict]:
         return [_job(r) for r in self._q("SELECT * FROM jobs ORDER BY id DESC")]
 
+    def verwijder_job(self, job_id: int) -> None:
+        self._q("DELETE FROM jobs WHERE id=?", (job_id,))
+
+    def verwijder_video(self, video_id: int) -> None:
+        self._q("DELETE FROM jobs WHERE video_id=?", (video_id,))
+        self._q("DELETE FROM videos WHERE id=?", (video_id,))
+
     def aantal_wachtend(self) -> int:
         return self._q("SELECT COUNT(*) AS n FROM jobs WHERE status='wachtrij'")[0]["n"]
 

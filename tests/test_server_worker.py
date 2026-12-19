@@ -329,3 +329,39 @@ def test_versie_komt_uit_pyproject():
     geinstalleerd = korfbal_tracker.__version__
     # In een ontwikkel-installatie kan de metadata achterlopen; dan klopt in elk geval het formaat.
     assert geinstalleerd == pyproject["project"]["version"] or geinstalleerd.count(".") == 2
+
+
+def test_analyse_en_video_verwijderen(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/youtube", json={"url": "https://www.youtube.com/watch?v=abc"}).json()
+    wacht_op_download(client, v["id"])
+    j1 = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+    j2 = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=tmp / "busy", analyse=nep_analyse,
+                    client=client, voortgang_interval_s=0)
+    assert worker.ronde() is True  # j1 klaar
+    cache = tmp / "gpu" / "videos"
+    assert len(list(cache.iterdir())) == 1
+    resultaten = tmp / "ssd" / "resultaten" / str(j1["id"])
+    assert resultaten.exists()
+
+    # Een lopende analyse mag niet weg.
+    client.post("/api/worker/next", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert client.delete(f"/api/jobs/{j2['id']}").status_code == 409
+    assert client.delete(f"/api/videos/{v['id']}").status_code == 409
+    client.post(f"/api/worker/jobs/{j2['id']}/fail", json={"fout": "test"},
+                headers={"Authorization": f"Bearer {TOKEN}"})
+
+    assert client.delete(f"/api/jobs/{j1['id']}").json()["ok"] is True
+    assert not resultaten.exists() and [j["id"] for j in client.get("/api/jobs").json()] == [j2["id"]]
+
+    r = client.delete(f"/api/videos/{v['id']}").json()
+    assert r["analyses_verwijderd"] == 1
+    assert client.get("/api/videos").json() == [] and client.get("/api/jobs").json() == []
+    assert not any((tmp / "ssd" / "videos").iterdir())
+
+    # Bij de volgende heartbeat ruimt de GPU-pc zijn kopie op.
+    worker.heartbeat(forceer=True)
+    assert list(cache.iterdir()) == []
+    assert client.delete("/api/videos/999").status_code == 404

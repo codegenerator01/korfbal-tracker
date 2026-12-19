@@ -197,6 +197,23 @@ class Worker:
             "/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__}), slaap=self.slaap)
         r.raise_for_status()
         self._laatste_heartbeat = time.time()
+        try:
+            bekend = r.json().get("videos")
+        except ValueError:
+            bekend = None
+        if bekend is not None:
+            self._ruim_cache_op(set(bekend))
+
+    def _ruim_cache_op(self, bekend: set[str]) -> None:
+        """Verwijdert kopieën van video's die op de Pi niet meer bestaan."""
+        cache = self.werk_map / "videos"
+        if not cache.is_dir():
+            return
+        for pad in cache.iterdir():
+            naam = pad.name.removesuffix(".deel")
+            if pad.is_file() and naam not in bekend:
+                log.info("Video %s bestaat niet meer op de Pi, kopie verwijderd", pad.name)
+                pad.unlink(missing_ok=True)
 
     def _haal_video(self, job: dict, pogingen: int = 5) -> Path:
         for poging in range(1, pogingen + 1):

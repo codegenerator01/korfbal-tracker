@@ -165,7 +165,9 @@ async function verversVideos() {
     if (v.status !== "klaar") knop.disabled = true;
     const cel = el("td", {}, el("div", {}, v.titel), v.bron && v.bron !== "upload" ? el("div", { class: "stil" }, v.bron) : null);
     if (openForms.has(v.id)) cel.append(analyseForm(v.id));
-    return el("tr", {}, cel, el("td", {}, statusTekst), el("td", {}, knop));
+    const weg = el("button", { class: "licht", title: "Video verwijderen", onclick: () => verwijderVideo(v) }, "Verwijderen");
+    if (v.status === "downloaden") weg.disabled = true;
+    return el("tr", {}, cel, el("td", {}, statusTekst), el("td", { style: "white-space:nowrap" }, knop, " ", weg));
   });
   $("#videos").replaceChildren(...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 3, class: "stil" }, "Nog geen video's."))]));
 }
@@ -341,6 +343,20 @@ $("#ploeg-form").addEventListener("submit", async (e) => {
   } catch (err) { alert("Toevoegen mislukt: " + err.message); }
 });
 
+async function verwijderVideo(v) {
+  const jobs = (await api("/api/jobs")).filter((j) => j.video_id === v.id);
+  const extra = jobs.length ? ` en ${jobs.length} analyse${jobs.length > 1 ? "s" : ""} ervan` : "";
+  if (!confirm(`"${v.titel}"${extra} verwijderen? Dit kan niet ongedaan worden. Ploegen en geannoteerde beelden blijven bewaard.`)) return;
+  try { await api(`/api/videos/${v.id}`, { method: "DELETE" }); openForms.delete(v.id); laatsteVideos = ""; laatsteJobs = ""; verversAlles(); }
+  catch (err) { alert("Verwijderen mislukt: " + err.message); }
+}
+
+async function verwijderJob(j, naam) {
+  if (!confirm(`Analyse #${j.id} van "${naam}" verwijderen? De resultaten (video, csv-bestanden) zijn dan weg.`)) return;
+  try { await api(`/api/jobs/${j.id}`, { method: "DELETE" }); openResultaten.delete(j.id); openSpelers.delete(j.id); laatsteJobs = ""; verversJobs(); }
+  catch (err) { alert("Verwijderen mislukt: " + err.message); }
+}
+
 function resterend(j) {
   // Schatting van de resterende tijd uit de verstreken tijd en de voortgang.
   if (!j.gestart || !j.voortgang || j.voortgang < 0.05) return null;
@@ -366,7 +382,9 @@ async function verversJobs() {
         open ? resultaatBlok(j) : null);
     }
     return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
-      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`)), midden);
+      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
+        j.status !== "bezig" ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen") : null),
+      midden);
   });
   // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
   const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], [...openSpelers], videoTitels]);
