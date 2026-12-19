@@ -208,7 +208,7 @@ class Worker:
     def _zip(map_: Path) -> Path:
         pad = map_.with_suffix(".zip")
         with zipfile.ZipFile(pad, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            for naam in ("analyse.mp4", "detecties.csv", "samenvatting.json"):
+            for naam in ("analyse.mp4", "detecties.csv", "balbezit.csv", "samenvatting.json"):
                 if (map_ / naam).exists():
                     # mp4 comprimeert toch niet; de CSV wel
                     z.write(map_ / naam, naam, compress_type=zipfile.ZIP_STORED if naam.endswith(".mp4") else None)

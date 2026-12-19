@@ -59,6 +59,8 @@ def test_pijplijn_eind_tot_eind(tmp_path):
     s = analyseer(video, uit, NepDetector(), Instellingen(team_leer_beelden=10))
 
     assert (uit / "analyse.mp4").stat().st_size > 0
+    assert (uit / "balbezit.csv").exists()
+    assert set(s.balbezit["procent_van_tijd"]) == {"A", "B", "onbekend"}
     assert s.beelden_geanalyseerd == N
     assert s.beelden_met_bal == N
 
