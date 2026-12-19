@@ -65,11 +65,13 @@ def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callabl
     from ..pipeline import Instellingen, analyseer
 
     detector = _detector(inst.get("model", "medium"))
+    eigen = getattr(detector, "kent_korf", False)
     instellingen = Instellingen(start_s=float(inst.get("start") or 0), eind_s=inst.get("eind"),
                                 stap=int(inst.get("stap") or 1),
                                 batch_grootte=int(os.environ.get("KORFBAL_BATCH", "8")),
                                 toegestane_nummers=inst.get("toegestane_nummers") or None)
-    korf = _korf_detector() if inst.get("korf", True) else None
+    # Kent ons eigen model de korf al, dan is het (trage, onbetrouwbare) zero-shot model niet nodig.
+    korf = _korf_detector() if inst.get("korf", True) and not eigen else None
     lezer = _nummer_lezer() if inst.get("rugnummers", True) else None
     return asdict(analyseer(video, uit_map, detector, instellingen, voortgang, korf_detector=korf,
                             nummer_lezer=lezer))
@@ -107,12 +109,20 @@ def _korf_detector():
 
 
 def _detector(model: str):
+    """Laadt het model één keer. Staat er een eigen getraind model klaar, dan gaat dat voor."""
     from ..detect import RFDETRDetector
+    from ..train import eigen_model
 
-    if model not in _DETECTORS:  # model één keer laden en daarna hergebruiken
+    eigen = eigen_model()
+    sleutel = ("eigen", str(eigen[0]), eigen[1]) if eigen else ("coco", model)
+    if sleutel not in _DETECTORS:
         _DETECTORS.clear()
-        _DETECTORS[model] = RFDETRDetector(model)
-    return _DETECTORS[model]
+        if eigen:
+            log.info("Eigen model gebruiken: %s (%s)", eigen[0], eigen[1])
+            _DETECTORS[sleutel] = RFDETRDetector(eigen[1], checkpoint=str(eigen[0]))
+        else:
+            _DETECTORS[sleutel] = RFDETRDetector(model)
+    return _DETECTORS[sleutel]
 
 
 def naar_h264(pad: Path) -> None:

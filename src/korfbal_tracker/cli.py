@@ -1,4 +1,4 @@
-"""Opdrachtregel: ``korfbal download``, ``korfbal analyseer`` en ``korfbal beelden``."""
+"""Opdrachtregel: ``korfbal download``, ``analyseer``, ``beelden`` en ``train``."""
 
 from __future__ import annotations
 
@@ -43,6 +43,13 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--start", type=_tijd, default=0.0)
     b.add_argument("--eind", type=_tijd, default=None)
 
+    t = sub.add_parser("train", help="Eigen model trainen op de geannoteerde dataset (zip uit de webapp)")
+    t.add_argument("dataset", type=Path, help="korfbal-dataset.zip uit de webapp (Annoteren → Download dataset)")
+    t.add_argument("--model", default="medium", choices=["nano", "small", "medium", "large"])
+    t.add_argument("--epochs", type=int, default=60)
+    t.add_argument("--batch", type=int, default=4, help="Beelden per stap; 4 past op 8 GB")
+    t.add_argument("--niet-installeren", action="store_true", help="Model niet klaarzetten voor de worker")
+
     args = p.parse_args(argv)
 
     if args.opdracht == "download":
@@ -62,6 +69,14 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Klaar: {s.beelden_geanalyseerd} beelden, bal gezien in {s.beelden_met_bal}.")
         print(f"Tracks per team: {s.tracks_per_team}")
         print(f"Uitvoer in: {uit}")
+
+    elif args.opdracht == "train":
+        from .train import MODEL_MAP, train
+
+        beste = train(args.dataset, args.model, args.epochs, args.batch, installeer=not args.niet_installeren)
+        print(f"Klaar. Beste model: {beste}")
+        if not args.niet_installeren:
+            print(f"Geïnstalleerd in {MODEL_MAP}. Herstart de worker: sudo systemctl restart korfbal-worker")
 
     elif args.opdracht == "beelden":
         from .frames import exporteer_beelden

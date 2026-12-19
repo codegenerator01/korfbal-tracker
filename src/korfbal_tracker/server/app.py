@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from .config import Config
 from .db import Database
+from .annotaties import KLASSEN, exporteer_coco, haal_beelden, kies_beelden, voorinvulling
 from .selectie import lees_spelers, spelers_met_namen
 from .wol import wek
 
@@ -43,6 +44,25 @@ class AnalyseVerzoek(BaseModel):
     korf: bool = True
     rugnummers: bool = True
     ploegen: list[int] = Field(default_factory=list, max_length=2)
+
+
+class AnnotatieMaakVerzoek(BaseModel):
+    video_id: int
+    aantal: int = Field(50, ge=1, le=300)
+    job_id: int | None = None  # spelers en bal vooraf invullen uit deze analyse
+
+
+class Kader(BaseModel):
+    klasse: str = Field(pattern="^(korf|bal|speler)$")
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class AnnotatieOpslaan(BaseModel):
+    kaders: list[Kader]
+    status: str = Field("klaar", pattern="^(nieuw|klaar|overgeslagen)$")
 
 
 class PloegVerzoek(BaseModel):
@@ -154,6 +174,87 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
     @app.get("/", response_class=HTMLResponse)
     def index():
         return (STATIC / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/annoteren", response_class=HTMLResponse)
+    def annoteren_pagina():
+        return (STATIC / "annoteren.html").read_text(encoding="utf-8")
+
+    @app.post("/api/annotaties")
+    def annotaties_maken(v: AnnotatieMaakVerzoek):
+        video = db.video(v.video_id)
+        if not video or video["status"] != "klaar":
+            raise HTTPException(404, "Video bestaat niet of is nog niet klaar")
+        import cv2
+
+        pad = cfg.video_map / video["bestand"]
+        cap = cv2.VideoCapture(str(pad))
+        totaal = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        cap.release()
+        start, raster, detecties = 0, 1, None
+        if v.job_id is not None:
+            job = db.job(v.job_id)
+            if not job or job["video_id"] != v.video_id:
+                raise HTTPException(404, "Analyse hoort niet bij deze video")
+            inst = job["instellingen"]
+            fps = (job.get("samenvatting") or {}).get("fps") or 25
+            start = int(float(inst.get("start") or 0) * fps)
+            if inst.get("eind"):
+                totaal = min(totaal, int(float(inst["eind"]) * fps))
+            raster = int(inst.get("stap") or 1)
+            detecties = cfg.resultaat_map / str(v.job_id) / "detecties.csv"
+        bestaand = {a["beeld"] for a in db.annotaties() if a["video_id"] == v.video_id}
+        gekozen = [b for b in kies_beelden(totaal, v.aantal, start, raster) if b not in bestaand]
+        gehaald = haal_beelden(pad, gekozen, cfg.annotatie_map)
+        vooraf = voorinvulling(detecties, set(gehaald)) if detecties and detecties.exists() else {}
+        nieuw = 0
+        for nr, (naam, b, h) in gehaald.items():
+            if db.nieuwe_annotatie(v.video_id, nr, naam, b, h, vooraf.get(nr, [])) is not None:
+                nieuw += 1
+        return {"nieuw": nieuw, "vooraf_ingevuld": bool(vooraf)}
+
+    @app.get("/api/annotaties")
+    def annotaties_lijst():
+        alles = db.annotaties()
+        tellingen = {"nieuw": 0, "klaar": 0, "overgeslagen": 0}
+        kaders = {k: 0 for k in KLASSEN}
+        for a in alles:
+            tellingen[a["status"]] += 1
+            if a["status"] == "klaar":
+                for k in a["kaders"]:
+                    kaders[k["klasse"]] = kaders.get(k["klasse"], 0) + 1
+        return {"tellingen": tellingen, "kaders": kaders,
+                "lijst": [{"id": a["id"], "video_id": a["video_id"], "beeld": a["beeld"], "status": a["status"]}
+                          for a in alles]}
+
+    @app.get("/api/annotaties/{annotatie_id}")
+    def annotatie(annotatie_id: int):
+        a = db.annotatie(annotatie_id)
+        if not a:
+            raise HTTPException(404)
+        return a
+
+    @app.put("/api/annotaties/{annotatie_id}")
+    def annotatie_opslaan(annotatie_id: int, v: AnnotatieOpslaan):
+        if not db.annotatie(annotatie_id):
+            raise HTTPException(404)
+        db.zet_annotatie(annotatie_id, [k.model_dump() for k in v.kaders], v.status)
+        return db.annotatie(annotatie_id)
+
+    @app.get("/annotaties/beeld/{annotatie_id}")
+    def annotatie_beeld(annotatie_id: int):
+        a = db.annotatie(annotatie_id)
+        if not a:
+            raise HTTPException(404)
+        return FileResponse(cfg.annotatie_map / a["bestand"], media_type="image/jpeg")
+
+    @app.get("/api/annotaties-export.zip")
+    def annotaties_export():
+        klaar = db.annotaties("klaar")
+        if len(klaar) < 3:
+            raise HTTPException(409, "Annoteer eerst minstens een paar beelden")
+        zip_pad = cfg.data_map / "korfbal-dataset.zip"
+        exporteer_coco(klaar, cfg.annotatie_map, zip_pad)
+        return FileResponse(zip_pad, media_type="application/zip", filename="korfbal-dataset.zip")
 
     @app.get("/api/status")
     def status():

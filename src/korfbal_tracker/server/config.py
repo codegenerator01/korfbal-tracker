@@ -37,11 +37,15 @@ class Config:
         return self.data_map / "resultaten"
 
     @property
+    def annotatie_map(self) -> Path:
+        return self.data_map / "annotaties"
+
+    @property
     def database(self) -> Path:
         return self.data_map / "korfbal.db"
 
     def maak_mappen(self) -> None:
-        for m in (self.data_map, self.video_map, self.resultaat_map):
+        for m in (self.data_map, self.video_map, self.resultaat_map, self.annotatie_map):
             m.mkdir(parents=True, exist_ok=True)
 
     @classmethod
