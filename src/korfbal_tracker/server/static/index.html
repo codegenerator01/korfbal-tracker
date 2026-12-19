@@ -60,6 +60,16 @@
   </section>
 
   <section class="kaart">
+    <h2>Selecties</h2>
+    <p class="stil">Vul per ploeg in welk rugnummer bij wie hoort. Kies bij een analyse de twee ploegen: dan telt de app alleen nummers die echt bestaan, en zie je namen in plaats van nummers.</p>
+    <div id="ploegen"></div>
+    <form id="ploeg-form">
+      <input id="ploeg-naam" placeholder="Naam ploeg, bijv. eigen club 1" required maxlength="80">
+      <button type="submit">Ploeg toevoegen</button>
+    </form>
+  </section>
+
+  <section class="kaart">
     <h2>Video's</h2>
     <table><thead><tr><th>Titel</th><th>Status</th><th></th></tr></thead><tbody id="videos"></tbody></table>
   </section>
@@ -83,6 +93,7 @@
     </select></label>
     <label class="stil"><input type="checkbox" name="korf" checked> Korf zoeken</label>
     <label class="stil"><input type="checkbox" name="rugnummers" checked> Rugnummers lezen</label>
+    <label class="stil">Ploegen <select name="ploeg1" class="ploeg-keuze"></select> tegen <select name="ploeg2" class="ploeg-keuze"></select></label>
     <button type="submit">Start analyse</button>
   </form>
 </template>
@@ -119,6 +130,9 @@ async function api(pad, opties = {}) {
 }
 
 const openForms = new Set();
+const openSpelers = new Set();
+const spelerCache = {};
+let ploegenLijst = [];
 const openResultaten = new Set();
 let videoTitels = {};
 let laatsteJobs = "";
@@ -140,7 +154,7 @@ async function verversVideos() {
   const videos = await api("/api/videos");
   videoTitels = Object.fromEntries(videos.map((v) => [v.id, v.titel]));
   // Niet opnieuw opbouwen als niets veranderd is, anders verdwijnt wat je in een formulier typt.
-  const handtekening = JSON.stringify([videos.map((v) => [v.id, v.status, v.titel, v.voortgang, v.voortgang_tekst]), [...openForms]]);
+  const handtekening = JSON.stringify([videos.map((v) => [v.id, v.status, v.titel, v.voortgang, v.voortgang_tekst]), [...openForms], ploegenLijst.map((p) => [p.id, p.naam])]);
   if (handtekening === laatsteVideos) return;
   laatsteVideos = handtekening;
   const rijen = videos.map((v) => {
@@ -164,13 +178,16 @@ function voortgangBalk(fractie, label, extra) {
 
 function analyseForm(videoId) {
   const form = $("#analyse-template").content.firstElementChild.cloneNode(true);
+  for (const keuze of form.querySelectorAll(".ploeg-keuze"))
+    keuze.replaceChildren(el("option", { value: "" }, "geen"), ...ploegenLijst.map((p) => el("option", { value: p.id }, p.naam)));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const d = new FormData(form);
     try {
       await api(`/api/videos/${videoId}/analyse`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")), korf: d.get("korf") === "on", rugnummers: d.get("rugnummers") === "on" }),
+        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model"), stap: Number(d.get("stap")), korf: d.get("korf") === "on", rugnummers: d.get("rugnummers") === "on",
+          ploegen: [d.get("ploeg1"), d.get("ploeg2")].filter((p) => p).map(Number).filter((p, i, a) => a.indexOf(p) === i) }),
       });
       openForms.delete(videoId);
       verversAlles();
@@ -206,6 +223,7 @@ function resultaatBlok(j) {
         el("div", { class: "cijfer" }, el("b", {}, (s.rugnummers.nummers_per_team.B || []).join(", ") || "-"), "nummers team B"),
       ] : []),
     ),
+    s.rugnummers && s.rugnummers.spelers !== undefined ? spelersBlok(j) : null,
     el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
@@ -215,6 +233,75 @@ function resultaatBlok(j) {
       el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
   );
 }
+
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+
+function spelersBlok(j) {
+  const open = openSpelers.has(j.id);
+  const knop = el("button", { class: "licht", onclick: async () => {
+    if (open) { openSpelers.delete(j.id); verversJobs(); return; }
+    try { spelerCache[j.id] = await api(`/api/jobs/${j.id}/spelers`); openSpelers.add(j.id); verversJobs(); }
+    catch (err) { alert("Spelers laden mislukt: " + err.message); }
+  } }, open ? "Verberg spelers" : "Toon spelers");
+  const d = spelerCache[j.id];
+  if (!open || !d) return el("div", {}, knop);
+  const fps = d.fps || (j.samenvatting && j.samenvatting.fps) || 25;
+  const stap = (j.instellingen && j.instellingen.stap) || 1;
+  const metNummer = d.spelers.filter((p) => p.rugnummer !== null);
+  const zonder = d.spelers.length - metNummer.length;
+  const ploegNaam = (t) => (d.koppeling[t] && d.koppeling[t].naam) || `team ${t}`;
+  const rijen = metNummer.map((p) => el("tr", {},
+    el("td", {}, ploegNaam(p.team)), el("td", {}, String(p.rugnummer)),
+    el("td", {}, p.naam || el("span", { class: "stil" }, "niet in selectie")),
+    el("td", {}, mmss(p.beelden * stap / fps)), el("td", {}, mmss(p.eerste_beeld / fps))));
+  return el("div", {}, knop,
+    el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Ploeg"), el("th", {}, "Nr"), el("th", {}, "Naam"), el("th", {}, "Tijd in beeld"), el("th", {}, "Eerst gezien"))),
+      el("tbody", {}, ...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 5, class: "stil" }, "Geen rugnummers gelezen."))]))),
+    zonder ? el("div", { class: "stil" }, `${zonder} stukjes speler zonder leesbaar nummer (te kort, te ver weg of gedraaid).`) : null);
+}
+
+async function verversPloegen() {
+  ploegenLijst = await api("/api/ploegen");
+  const blokken = ploegenLijst.map((p) => {
+    const nummer = el("input", { class: "kort", type: "number", min: "0", max: "99", placeholder: "nr", required: "" });
+    const naam = el("input", { placeholder: "naam", required: "", maxlength: "80" });
+    const form = el("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/ploegen/${p.id}/spelers/${Number(nummer.value)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam: naam.value }) });
+        await verversPloegen();
+      } catch (err) { alert("Opslaan mislukt: " + err.message); }
+    } }, nummer, naam, el("button", { type: "submit" }, "Opslaan"));
+    const rijen = p.spelers.map((s) => el("tr", {}, el("td", {}, String(s.nummer)), el("td", {}, s.naam),
+      el("td", {}, el("button", { class: "licht", title: "Verwijderen", onclick: async () => {
+        await api(`/api/ploegen/${p.id}/spelers/${s.nummer}`, { method: "DELETE" }); verversPloegen();
+      } }, "✕"))));
+    return el("details", { style: "padding:6px 0;border-bottom:1px solid var(--lijn)" },
+      el("summary", {}, el("b", {}, p.naam), el("span", { class: "stil" }, ` · ${p.spelers.length} spelers`)),
+      el("table", {}, el("tbody", {}, ...rijen)), form,
+      el("button", { class: "licht", onclick: async () => {
+        if (!confirm(`Ploeg "${p.naam}" verwijderen?`)) return;
+        await api(`/api/ploegen/${p.id}`, { method: "DELETE" }); verversPloegen();
+      } }, "Ploeg verwijderen"));
+  });
+  // Open ploegen open houden na opnieuw opbouwen.
+  const open = new Set([...document.querySelectorAll("#ploegen details[open]")].map((d) => d.dataset.id));
+  blokken.forEach((b, i) => { b.dataset.id = String(ploegenLijst[i].id); if (open.has(b.dataset.id)) b.open = true; });
+  $("#ploegen").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen ploegen.")]));
+  laatsteVideos = "";
+  verversVideos();
+}
+
+$("#ploeg-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const p = await api("/api/ploegen", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam: $("#ploeg-naam").value }) });
+    $("#ploeg-naam").value = "";
+    await verversPloegen();
+    const nieuw = document.querySelector(`#ploegen details[data-id="${p.id}"]`);
+    if (nieuw) nieuw.open = true;
+  } catch (err) { alert("Toevoegen mislukt: " + err.message); }
+});
 
 function resterend(j) {
   // Schatting van de resterende tijd uit de verstreken tijd en de voortgang.
@@ -244,7 +331,7 @@ async function verversJobs() {
       el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`)), midden);
   });
   // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
-  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], videoTitels]);
+  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], [...openSpelers], videoTitels]);
   if (handtekening === laatsteJobs) return;
   laatsteJobs = handtekening;
   $("#jobs").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen analyses.")]));
@@ -278,6 +365,7 @@ $("#upload-form").addEventListener("submit", (e) => {
   xhr.send(data);
 });
 
+verversPloegen().catch(() => {});
 verversAlles();
 setInterval(verversAlles, 3000);
 </script>

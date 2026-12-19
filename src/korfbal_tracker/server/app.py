@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from .config import Config
 from .db import Database
+from .selectie import lees_spelers, spelers_met_namen
 from .wol import wek
 
 log = logging.getLogger("korfbal.server")
@@ -41,6 +42,15 @@ class AnalyseVerzoek(BaseModel):
     model: str = Field("medium", pattern="^(nano|small|medium|large)$")
     korf: bool = True
     rugnummers: bool = True
+    ploegen: list[int] = Field(default_factory=list, max_length=2)
+
+
+class PloegVerzoek(BaseModel):
+    naam: str = Field(min_length=1, max_length=80)
+
+
+class SpelerVerzoek(BaseModel):
+    naam: str = Field(min_length=1, max_length=80)
 
 
 class YoutubeVerzoek(BaseModel):
@@ -200,13 +210,61 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             raise HTTPException(404, "Video bestaat niet")
         if v["status"] != "klaar":
             raise HTTPException(409, "Video is nog niet klaar met downloaden")
-        job_id = db.nieuwe_job(video_id, verzoek.model_dump())
+        instellingen = verzoek.model_dump()
+        ploegen = [db.ploeg(p) for p in verzoek.ploegen]
+        if any(p is None for p in ploegen):
+            raise HTTPException(404, "Ploeg bestaat niet")
+        # De lezer accepteert dan alleen nummers die in een van de selecties staan.
+        nummers = sorted({s["nummer"] for p in ploegen for s in p["spelers"]})
+        instellingen["toegestane_nummers"] = nummers or None
+        job_id = db.nieuwe_job(video_id, instellingen)
         wekker.wek_als_nodig(direct=True)
         return db.job(job_id)
 
     @app.get("/api/jobs")
     def jobs():
         return db.jobs()
+
+    @app.get("/api/jobs/{job_id}/spelers")
+    def job_spelers(job_id: int):
+        job = db.job(job_id)
+        pad = cfg.resultaat_map / str(job_id) / "spelers.csv"
+        if not job or not pad.exists():
+            raise HTTPException(404, "Geen spelers voor deze analyse")
+        ploegen = [p for p in (db.ploeg(i) for i in job["instellingen"].get("ploegen") or []) if p]
+        uit = spelers_met_namen(lees_spelers(pad), ploegen)
+        uit["fps"] = (job.get("samenvatting") or {}).get("fps")
+        return uit
+
+    @app.get("/api/ploegen")
+    def ploegen():
+        return db.ploegen()
+
+    @app.post("/api/ploegen")
+    def nieuwe_ploeg(v: PloegVerzoek):
+        naam = v.naam.strip()
+        if any(p["naam"].lower() == naam.lower() for p in db.ploegen()):
+            raise HTTPException(409, "Die ploeg bestaat al")
+        return db.ploeg(db.nieuwe_ploeg(naam))
+
+    @app.delete("/api/ploegen/{ploeg_id}")
+    def verwijder_ploeg(ploeg_id: int):
+        db.verwijder_ploeg(ploeg_id)
+        return {"ok": True}
+
+    @app.put("/api/ploegen/{ploeg_id}/spelers/{nummer}")
+    def zet_speler(ploeg_id: int, nummer: int, v: SpelerVerzoek):
+        if not 0 <= nummer <= 99:
+            raise HTTPException(422, "Rugnummer moet tussen 0 en 99 liggen")
+        if not db.ploeg(ploeg_id):
+            raise HTTPException(404, "Ploeg bestaat niet")
+        db.zet_speler(ploeg_id, nummer, v.naam.strip())
+        return db.ploeg(ploeg_id)
+
+    @app.delete("/api/ploegen/{ploeg_id}/spelers/{nummer}")
+    def verwijder_speler(ploeg_id: int, nummer: int):
+        db.verwijder_speler(ploeg_id, nummer)
+        return db.ploeg(ploeg_id)
 
     @app.get("/resultaten/{job_id}/{naam}")
     def resultaat(job_id: int, naam: str):

@@ -167,3 +167,20 @@ def test_pijplijn_met_rugnummers(tmp_path, monkeypatch):
     assert all(x["speler"] for x in spelers)
     assert (tmp_path / "uit" / "spelers.csv").read_text().count("\n") == 5
     assert "bezitter_rugnummer" in (tmp_path / "uit" / "balbezit.csv").read_text().splitlines()[0]
+
+
+def test_rugnummers_buiten_de_selectie_tellen_niet(tmp_path, monkeypatch):
+    import korfbal_tracker.rugnummer as rugnummer
+
+    monkeypatch.setattr(rugnummer, "MIN_HOOGTE_PX", 30)
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+
+    def lezer(uitsnede):
+        rood = uitsnede[..., 2].mean() > uitsnede[..., 0].mean()
+        return (7, 0.9) if rood else (12, 0.9)
+
+    s = analyseer(video, tmp_path / "uit", NepDetector(), Instellingen(team_leer_beelden=10, toegestane_nummers=[7]),
+                  nummer_lezer=lezer)
+    alle = s.rugnummers["nummers_per_team"]["A"] + s.rugnummers["nummers_per_team"]["B"]
+    assert alle == [7] and s.fps == FPS
