@@ -15,10 +15,10 @@ if [ ! -f /etc/korfbal.env ]; then
   echo ">> /etc/korfbal.env aangemaakt. Vul KORFBAL_GPU_MAC in en controleer KORFBAL_DATA_MAP."
 fi
 
-# yt-dlp heeft voor YouTube een JavaScript-runtime nodig (deno of node).
-if ! command -v deno >/dev/null && ! command -v node >/dev/null; then
-  echo ">> Let op: geen deno of node gevonden. Als YouTube-downloads mislukken: curl -fsSL https://deno.land/install.sh | sh"
-fi
+# yt-dlp moet bijblijven met YouTube: elke maandag om 04:00 bijwerken en de server herstarten.
+sudo tee /etc/cron.d/korfbal-yt-dlp >/dev/null <<CRON
+0 4 * * 1 root runuser -u $(whoami) -- $(pwd)/.venv/bin/pip install -q -U "yt-dlp[default,deno]" && systemctl restart korfbal-server
+CRON
 
 sudo cp deploy/pi/korfbal-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
