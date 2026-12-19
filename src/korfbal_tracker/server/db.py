@@ -197,6 +197,12 @@ class Database:
     def nieuwe_ploeg(self, naam: str) -> int:
         return self._insert("INSERT INTO ploegen (naam, aangemaakt) VALUES (?, ?)", (naam, time.time()))
 
+    def hernoem_ploeg(self, ploeg_id: int, naam: str) -> None:
+        self._q("UPDATE ploegen SET naam=? WHERE id=?", (naam, ploeg_id))
+
+    def zet_job_instellingen(self, job_id: int, instellingen: dict) -> None:
+        self._q("UPDATE jobs SET instellingen=? WHERE id=?", (json.dumps(instellingen), job_id))
+
     def verwijder_ploeg(self, ploeg_id: int) -> None:
         self._q("DELETE FROM selectie WHERE ploeg_id=?", (ploeg_id,))
         self._q("DELETE FROM ploegen WHERE id=?", (ploeg_id,))

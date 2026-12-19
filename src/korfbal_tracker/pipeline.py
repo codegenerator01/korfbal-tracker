@@ -72,6 +72,8 @@ class Samenvatting:
     korf: dict = field(default_factory=dict)
     rugnummers: dict = field(default_factory=dict)
     tijden: dict = field(default_factory=dict)
+    team_kleuren: dict = field(default_factory=dict)
+    """Benaderde shirtkleur per team als #rrggbb, om de teams in de webapp te herkennen."""
     """Seconden per stap (en de GPU-thread apart), om te zien waar de tijd heen gaat."""
     instellingen: dict = field(default_factory=dict)
 
@@ -146,6 +148,8 @@ def analyseer(
 
     uit_info = sv.VideoInfo(width=info.width, height=info.height, fps=max(round(info.fps / inst.stap), 1))
     samenvatting = Samenvatting(video=str(video), fps=float(info.fps), instellingen=asdict(inst))
+    samenvatting.team_kleuren = {TEAM_NAMEN[t]: "#{:02x}{:02x}{:02x}".format(r, g, b)
+                                 for t, (b, g, r) in enumerate(indeler.team_kleuren_bgr())}
     toegestaan = set(inst.toegestane_nummers) if inst.toegestane_nummers else None
     csv_pad = uitvoer_map / "detecties.csv"
     bezit = Balbezit(fps=info.fps / inst.stap)
