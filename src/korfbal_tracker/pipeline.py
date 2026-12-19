@@ -46,17 +46,20 @@ class Instellingen:
     batch_grootte: int = 8
     """Zoveel beelden tegelijk naar de GPU. Hoger = sneller, tot het GPU-geheugen vol is."""
     voorlees_beelden: int = 64
+    """Zoveel beelden pakt een aparte thread alvast uit, zodat de GPU niet op de processor wacht."""
+    toegestane_nummers: list[int] | None = None
+    """Rugnummers uit de ingevoerde selecties; andere gelezen nummers tellen dan niet mee."""
     nummer_per_seconde: float = 2.0
     """Hoe vaak per seconde een speler hooguit gelezen wordt (alleen als er een nummer-lezer is)."""
     max_nummers_per_beeld: int = 6
     korf_per_seconde: float = 2.0
     """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
-    """Zoveel beelden pakt een aparte thread alvast uit, zodat de GPU niet op de processor wacht."""
 
 
 @dataclass
 class Samenvatting:
     video: str
+    fps: float = 0.0
     beelden_geanalyseerd: int = 0
     beelden_met_bal: int = 0
     duur_s: float = 0.0
@@ -134,7 +137,8 @@ def analyseer(
     stemmer = TrackTeamStemmer()
 
     uit_info = sv.VideoInfo(width=info.width, height=info.height, fps=max(round(info.fps / inst.stap), 1))
-    samenvatting = Samenvatting(video=str(video), instellingen=asdict(inst))
+    samenvatting = Samenvatting(video=str(video), fps=float(info.fps), instellingen=asdict(inst))
+    toegestaan = set(inst.toegestane_nummers) if inst.toegestane_nummers else None
     csv_pad = uitvoer_map / "detecties.csv"
     bezit = Balbezit(fps=info.fps / inst.stap)
     korf_geheugen = KorfGeheugen(fps=info.fps / inst.stap)
@@ -203,6 +207,8 @@ def analyseer(
                             if uitsnede is None:
                                 continue
                             lezing = nummer_lezer(uitsnede)
+                            if lezing and toegestaan is not None and lezing[0] not in toegestaan:
+                                lezing = None  # staat in geen enkele selectie: vrijwel zeker fout gelezen
                             nummers.gelezen(tid, nr, lezing[0] if lezing else None)
                             gelezen += 1
                     rugnrs = [nummers.nummer(int(t)) for t in spelers.tracker_id]

@@ -242,3 +242,45 @@ def test_met_herhaling_bij_tijdelijke_serverfout():
 
     with pytest.raises(httpx.ConnectError):
         met_herhaling(altijd_kapot, pogingen=3, slaap=lambda s: None)
+
+
+def test_selecties_en_namen_bij_spelers(omgeving):
+    client, app, gewekt, tmp = omgeving
+    thuis = client.post("/api/ploegen", json={"naam": "Thuis 1"}).json()
+    uit = client.post("/api/ploegen", json={"naam": "Uit 1"}).json()
+    assert client.post("/api/ploegen", json={"naam": "thuis 1"}).status_code == 409
+    for nr, naam in [(7, "Anna"), (12, "Bram"), (3, "Cas")]:
+        client.put(f"/api/ploegen/{thuis['id']}/spelers/{nr}", json={"naam": naam})
+    client.put(f"/api/ploegen/{thuis['id']}/spelers/12", json={"naam": "Bram V."})  # naam aanpassen
+    client.put(f"/api/ploegen/{uit['id']}/spelers/9", json={"naam": "Dirk"})
+    assert client.put(f"/api/ploegen/{uit['id']}/spelers/120", json={"naam": "X"}).status_code == 422
+    p = {x["naam"]: x for x in client.get("/api/ploegen").json()}
+    assert [s["naam"] for s in p["Thuis 1"]["spelers"]] == ["Cas", "Anna", "Bram V."]
+
+    v = client.post("/api/videos/youtube", json={"url": "https://www.youtube.com/watch?v=abc"}).json()
+    wacht_op_download(client, v["id"])
+    job = client.post(f"/api/videos/{v['id']}/analyse", json={"ploegen": [thuis["id"], uit["id"]]}).json()
+    assert job["instellingen"]["toegestane_nummers"] == [3, 7, 9, 12]
+    assert client.post(f"/api/videos/{v['id']}/analyse", json={"ploegen": [999]}).status_code == 404
+
+    def analyse_met_spelers(video, uit_map, inst, voortgang):
+        s = nep_analyse(video, uit_map, inst, voortgang)
+        # Team A van de analyse droeg de shirts van "Uit 1", team B die van "Thuis 1".
+        (uit_map / "spelers.csv").write_text(
+            "speler,team,rugnummer,tracks,eerste_beeld,laatste_beeld,beelden\n"
+            "1,A,9,1 4,0,500,300\n2,B,7,2,10,800,400\n3,B,12,3,20,900,350\n4,B,,5,30,60,20\n")
+        s["fps"] = 25.0
+        (uit_map / "samenvatting.json").write_text(json.dumps(s))
+        return s
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=tmp / "busy", analyse=analyse_met_spelers,
+                    client=client, voortgang_interval_s=0)
+    assert worker.ronde() is True
+    d = client.get(f"/api/jobs/{job['id']}/spelers").json()
+    assert d["koppeling"]["A"]["naam"] == "Uit 1" and d["koppeling"]["B"]["naam"] == "Thuis 1"
+    namen = {(s["team"], s["rugnummer"]): s["naam"] for s in d["spelers"]}
+    assert namen == {("A", 9): "Dirk", ("B", 7): "Anna", ("B", 12): "Bram V.", ("B", None): None}
+    assert d["fps"] == 25.0
+
+    client.delete(f"/api/ploegen/{uit['id']}")
+    assert [x["naam"] for x in client.get("/api/ploegen").json()] == ["Thuis 1"]

@@ -35,6 +35,17 @@ CREATE TABLE IF NOT EXISTS jobs (
     pogingen INTEGER NOT NULL DEFAULT 0,
     klaar REAL
 );
+CREATE TABLE IF NOT EXISTS ploegen (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    naam TEXT NOT NULL UNIQUE,
+    aangemaakt REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS selectie (  -- welk rugnummer bij welke speler hoort, per ploeg
+    ploeg_id INTEGER NOT NULL REFERENCES ploegen(id) ON DELETE CASCADE,
+    nummer INTEGER NOT NULL,
+    naam TEXT NOT NULL,
+    PRIMARY KEY (ploeg_id, nummer)
+);
 CREATE TABLE IF NOT EXISTS status (
     sleutel TEXT PRIMARY KEY,
     waarde TEXT
@@ -160,6 +171,31 @@ class Database:
             return n + cur.rowcount
 
     # Vrije status (o.a. wanneer de worker voor het laatst iets liet horen)
+    # Ploegen en selecties
+    def ploegen(self) -> list[dict]:
+        ploegen = self._q("SELECT id, naam FROM ploegen ORDER BY naam COLLATE NOCASE")
+        spelers = self._q("SELECT ploeg_id, nummer, naam FROM selectie ORDER BY nummer")
+        for p in ploegen:
+            p["spelers"] = [{"nummer": s["nummer"], "naam": s["naam"]} for s in spelers if s["ploeg_id"] == p["id"]]
+        return ploegen
+
+    def ploeg(self, ploeg_id: int) -> dict | None:
+        return next((p for p in self.ploegen() if p["id"] == ploeg_id), None)
+
+    def nieuwe_ploeg(self, naam: str) -> int:
+        return self._insert("INSERT INTO ploegen (naam, aangemaakt) VALUES (?, ?)", (naam, time.time()))
+
+    def verwijder_ploeg(self, ploeg_id: int) -> None:
+        self._q("DELETE FROM selectie WHERE ploeg_id=?", (ploeg_id,))
+        self._q("DELETE FROM ploegen WHERE id=?", (ploeg_id,))
+
+    def zet_speler(self, ploeg_id: int, nummer: int, naam: str) -> None:
+        self._q("INSERT INTO selectie (ploeg_id, nummer, naam) VALUES (?,?,?) "
+                "ON CONFLICT(ploeg_id, nummer) DO UPDATE SET naam=excluded.naam", (ploeg_id, nummer, naam))
+
+    def verwijder_speler(self, ploeg_id: int, nummer: int) -> None:
+        self._q("DELETE FROM selectie WHERE ploeg_id=? AND nummer=?", (ploeg_id, nummer))
+
     def zet(self, sleutel: str, waarde: str) -> None:
         self._q("INSERT INTO status (sleutel, waarde) VALUES (?, ?) ON CONFLICT(sleutel) DO UPDATE SET waarde=excluded.waarde",
                 (sleutel, waarde))
