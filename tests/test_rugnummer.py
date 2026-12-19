@@ -32,30 +32,48 @@ class NepReader:
         return self.recog
 
 
-def test_lezer_kiest_zekerste_en_valt_terug_op_recognize():
+def test_lezer_gebruikt_snelle_herkenner_en_kiest_zekerste():
     b = np.zeros((160, 100, 3), np.uint8)
-    lezer = RugnummerLezer(reader=NepReader([(None, "27", 0.36)], [(None, "23", 0.98)]))
-    assert lezer(b) == (23, 0.98)  # readtext te onzeker, dan recognize
-    lezer = RugnummerLezer(reader=NepReader([(None, "5", 0.7), (None, "15", 0.9)], []))
+    lezer = RugnummerLezer(reader=NepReader([(None, "27", 0.9)], [(None, "23", 0.98)]))
+    assert lezer(b) == (23, 0.98)
+    lezer = RugnummerLezer(reader=NepReader([], [(None, "5", 0.7), (None, "15", 0.9)]))
     assert lezer(b) == (15, 0.9)
-    assert RugnummerLezer(reader=NepReader([], [(None, "abc", 0.9)]))(b) is None
+    assert RugnummerLezer(reader=NepReader([(None, "8", 0.9)], [(None, "abc", 0.9)]))(b) is None  # geen tekstzoeker
+    met = RugnummerLezer(reader=NepReader([(None, "8", 0.9)], [(None, "x", 0.9)]), met_tekstzoeker=True)
+    assert met(b) == (8, 0.9)
 
 
-def test_stemmer_heeft_meerderheid_nodig():
-    s = RugnummerStemmer(min_stemmen=3, min_aandeel=0.6, genoeg_stemmen=4)
+def test_nummer_wordt_vastgezet_en_af_en_toe_gecontroleerd():
+    s = RugnummerStemmer(min_stemmen=3, min_aandeel=0.6, controle_factor=6)
     for beeld, n in enumerate([7, 7, 1]):
         s.gelezen(1, beeld * 10, n)
     assert s.nummer(1) is None  # pas 2 stemmen voor 7
-    s.gelezen(1, 40, 7)
+    assert s.moet_lezen(1, 30, interval=10)
+    s.gelezen(1, 30, 7)
+    assert s.nummer(1) == 7 and s.is_vast(1)
+    # Vastgezet: een paar foute lezingen veranderen niets meer (vroeger viel het nummer dan weg).
+    s.gelezen(1, 90, 1)
+    s.gelezen(1, 150, 4)
     assert s.nummer(1) == 7
-    assert not s.moet_lezen(1, 45, interval=10)  # te kort geleden
-    assert s.moet_lezen(1, 60, interval=10)  # 3 van 4 stemmen, nog niet 'genoeg'
-    s.gelezen(1, 60, 7)
-    assert not s.moet_lezen(1, 100, interval=10)  # zeker genoeg: veel minder vaak lezen
-    assert s.moet_lezen(1, 110, interval=10)
+    # Alleen nog controleren: eens per 6 intervallen.
+    assert not s.moet_lezen(1, 200, interval=10) and s.moet_lezen(1, 210, interval=10)
+    # Drie controles op rij een ander nummer: de tracker heeft spelers verwisseld.
+    for beeld in (210, 270, 330):
+        s.gelezen(1, beeld, 12)
+    assert s.nummer(1) == 12
     s.gelezen(2, 0, None)
     assert s.nummer(2) is None
     assert [r["track_id"] for r in s.overzicht()] == [1]
+
+
+def test_nieuw_volgnummer_erft_nummer():
+    s = RugnummerStemmer()
+    s.erf(5, 9)
+    assert s.nummer(5) == 9 and s.is_vast(5)
+    # Lezingen gaan voor een geërfd nummer: na een duidelijke meerderheid wint wat we lezen.
+    for b in (0, 10, 20):
+        s.gelezen(5, b, 11)
+    assert s.nummer(5) == 11
 
 
 def test_echte_easyocr_leest_cijfers():

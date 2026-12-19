@@ -91,7 +91,7 @@
     <label class="stil">Beelden <select name="stap">
       <option value="1">elk beeld</option><option value="2" selected>elk 2e (2× sneller)</option><option value="3">elk 3e (3× sneller)</option>
     </select></label>
-    <label class="stil"><input type="checkbox" name="korf" checked> Korf zoeken</label>
+    <label class="stil" title="Werkt pas goed met een eigen getraind model; dat vindt de korf vanzelf"><input type="checkbox" name="korf"> Korf zoeken (proef, traag)</label>
     <label class="stil"><input type="checkbox" name="rugnummers" checked> Rugnummers lezen</label>
     <label class="stil">Ploegen <select name="ploeg1" class="ploeg-keuze"></select> tegen <select name="ploeg2" class="ploeg-keuze"></select></label>
     <span class="stil">Geen ploegen gekozen? Dan maakt de app ze na de analyse zelf aan met de gelezen rugnummers.</span>
@@ -351,6 +351,12 @@ async function verwijderVideo(v) {
   catch (err) { alert("Verwijderen mislukt: " + err.message); }
 }
 
+async function stopJob(j, naam) {
+  if (!confirm(`Analyse #${j.id} van "${naam}" stoppen? De GPU-pc breekt hem binnen ongeveer 10 seconden af.`)) return;
+  try { await api(`/api/jobs/${j.id}/stop`, { method: "POST" }); laatsteJobs = ""; verversJobs(); }
+  catch (err) { alert("Stoppen mislukt: " + err.message); }
+}
+
 async function verwijderJob(j, naam) {
   if (!confirm(`Analyse #${j.id} van "${naam}" verwijderen? De resultaten (video, csv-bestanden) zijn dan weg.`)) return;
   try { await api(`/api/jobs/${j.id}`, { method: "DELETE" }); openResultaten.delete(j.id); openSpelers.delete(j.id); laatsteJobs = ""; verversJobs(); }
@@ -375,6 +381,7 @@ async function verversJobs() {
     let midden;
     if (j.status === "wachtrij") midden = el("div", { class: "stil" }, "In de wachtrij: de GPU-pc wordt gewekt.");
     else if (j.status === "bezig") midden = voortgangBalk(j.voortgang, j.stap || "Bezig", resterend(j));
+    else if (j.status === "gestopt") midden = el("div", { class: "stil" }, "Gestopt.");
     else if (j.status === "fout") midden = el("div", { class: "fout" }, "Mislukt: " + (j.fout || "onbekende fout"));
     else {
       const open = openResultaten.has(j.id);
@@ -383,7 +390,9 @@ async function verversJobs() {
     }
     return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
       el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
-        j.status !== "bezig" ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen") : null),
+        j.status === "bezig" || j.status === "wachtrij"
+          ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse stoppen", onclick: () => stopJob(j, naam) }, "Stoppen")
+          : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen")),
       midden);
   });
   // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.

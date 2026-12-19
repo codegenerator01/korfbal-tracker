@@ -365,3 +365,32 @@ def test_analyse_en_video_verwijderen(omgeving):
     worker.heartbeat(forceer=True)
     assert list(cache.iterdir()) == []
     assert client.delete("/api/videos/999").status_code == 404
+
+
+def test_lopende_analyse_stoppen(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("wedstrijd.mp4", b"nep-video", "video/mp4")}).json()
+    job = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+    stappen = []
+
+    def lange_analyse(video, uit_map, inst, voortgang):
+        for i in range(100):
+            voortgang(i / 100, "analyseren")
+            stappen.append(i)
+            if i == 3:
+                assert client.post(f"/api/jobs/{job['id']}/stop").json()["status"] == "gestopt"
+        raise AssertionError("had moeten stoppen")
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=tmp / "busy", analyse=lange_analyse,
+                    client=client, voortgang_interval_s=0)
+    worker.ronde()
+    assert len(stappen) == 4  # direct na het stoppen afgebroken
+    j = client.get("/api/jobs").json()[0]
+    assert j["status"] == "gestopt" and not (tmp / "busy").exists()
+    assert client.post(f"/api/jobs/{job['id']}/stop").status_code == 409  # al gestopt
+    assert client.delete(f"/api/jobs/{job['id']}").json()["ok"] is True
+
+    # Een wachtende analyse kan ook gestopt worden; de worker pakt hem dan niet meer op.
+    job2 = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+    client.post(f"/api/jobs/{job2['id']}/stop")
+    assert worker.ronde() is False

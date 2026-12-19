@@ -53,7 +53,8 @@ def geldig_nummer(tekst: str) -> int | None:
 class RugnummerLezer:
     """Leest één nummer uit een rug-uitsnede. De EasyOCR-modellen worden de eerste keer gedownload."""
 
-    def __init__(self, min_zekerheid: float = 0.5, reader=None) -> None:
+    def __init__(self, min_zekerheid: float = 0.5, reader=None, met_tekstzoeker: bool = False) -> None:
+        self.met_tekstzoeker = met_tekstzoeker
         if reader is None:
             import easyocr
             import torch
@@ -63,11 +64,11 @@ class RugnummerLezer:
         self.min_zekerheid = min_zekerheid
 
     def __call__(self, uitsnede: np.ndarray) -> tuple[int, float] | None:
-        # Eerst tekst zoeken in de uitsnede; levert dat geen zeker nummer op, dan de hele
-        # uitsnede als één tekstregel lezen (dat ging in onze proef vaak beter).
-        beste = self._beste(self._reader.readtext(uitsnede, allowlist="0123456789", detail=1))
-        if beste is None:
-            beste = self._beste(self._reader.recognize(uitsnede, allowlist="0123456789", detail=1))
+        # De hele uitsnede als één tekstregel lezen: snel (geen tekstzoeker) en in onze proef
+        # ook nauwkeuriger. Alleen als dat niets oplevert en de tekstzoeker aan staat, die nog proberen.
+        beste = self._beste(self._reader.recognize(uitsnede, allowlist="0123456789", detail=1))
+        if beste is None and self.met_tekstzoeker:
+            beste = self._beste(self._reader.readtext(uitsnede, allowlist="0123456789", detail=1))
         return beste
 
     def _beste(self, resultaten) -> tuple[int, float] | None:
@@ -88,39 +89,69 @@ class _Stemmen:
 
 
 class RugnummerStemmer:
-    """Verzamelt lezingen per track en bepaalt het nummer."""
+    """Verzamelt lezingen per track en zet het nummer vast zodra het zeker is.
 
-    def __init__(self, min_stemmen: int = 3, min_aandeel: float = 0.6, genoeg_stemmen: int = 8,
-                 zeker_factor: int = 5) -> None:
+    Een vastgezet nummer blijft bij de track staan (ook als er daarna een keer iets anders
+    gelezen wordt) en die track wordt daarna nog maar heel af en toe gecontroleerd: alleen om
+    achteraf te zien of de tracker twee spelers verwisseld heeft. Dat scheelt veel OCR-werk.
+    """
+
+    def __init__(self, min_stemmen: int = 3, min_aandeel: float = 0.6, controle_factor: int = 6) -> None:
         self.min_stemmen = min_stemmen
         self.min_aandeel = min_aandeel
-        self.genoeg_stemmen = genoeg_stemmen
-        self.zeker_factor = zeker_factor
+        self.controle_factor = controle_factor
         self._tracks: dict[int, _Stemmen] = defaultdict(lambda: _Stemmen(Counter()))
+        self._vast: dict[int, int] = {}
+        self._geerfd: set[int] = set()
 
     def moet_lezen(self, track_id: int, beeld: int, interval: int) -> bool:
         s = self._tracks[track_id]
-        if self.nummer(track_id) is not None and s.teller.most_common(1)[0][1] >= self.genoeg_stemmen:
-            # Al zeker: minder vaak lezen om tijd te sparen, maar niet stoppen, zodat het
-            # spelersgeheugen nog ziet als de tracker halverwege van speler wisselt.
-            interval *= self.zeker_factor
+        if track_id in self._vast:
+            interval *= self.controle_factor  # bij 2 per seconde: nog eens per 3 s ter controle
         return beeld - s.laatst_gelezen >= interval
+
+    def aangevraagd(self, track_id: int, beeld: int) -> None:
+        """Lezing is onderweg (in de OCR-thread): niet meteen opnieuw vragen."""
+        self._tracks[track_id].laatst_gelezen = beeld
 
     def gelezen(self, track_id: int, beeld: int, nummer: int | None) -> None:
         s = self._tracks[track_id]
-        s.laatst_gelezen = beeld
+        s.laatst_gelezen = max(s.laatst_gelezen, beeld)
         if nummer is not None:
             s.teller[nummer] += 1
             s.geschiedenis.append((beeld, nummer))
+            if track_id not in self._vast or track_id in self._geerfd:
+                gestemd = self._meerderheid(s)
+                if gestemd is not None:
+                    self._vast[track_id] = gestemd
+                    self._geerfd.discard(track_id)
+            else:
+                # Controle: geven de laatste lezingen allemaal een ander nummer, dan heeft de
+                # tracker spelers verwisseld en zetten we het nieuwe nummer vast.
+                laatste = [n for _, n in s.geschiedenis[-self.min_stemmen:]]
+                if (len(laatste) == self.min_stemmen and len(set(laatste)) == 1
+                        and laatste[0] != self._vast[track_id]):
+                    self._vast[track_id] = laatste[0]
 
-    def nummer(self, track_id: int) -> int | None:
-        s = self._tracks.get(track_id)
-        if not s or not s.teller:
+    def _meerderheid(self, s: _Stemmen) -> int | None:
+        if not s.teller:
             return None
         nummer, stemmen = s.teller.most_common(1)[0]
         if stemmen >= self.min_stemmen and stemmen / sum(s.teller.values()) >= self.min_aandeel:
             return nummer
         return None
+
+    def erf(self, track_id: int, nummer: int) -> None:
+        """Nieuw volgnummer van een speler die we al kenden: neem zijn nummer meteen over."""
+        if track_id not in self._vast:
+            self._vast[track_id] = nummer
+            self._geerfd.add(track_id)
+
+    def is_vast(self, track_id: int) -> bool:
+        return track_id in self._vast
+
+    def nummer(self, track_id: int) -> int | None:
+        return self._vast.get(track_id)
 
     def lezingen(self) -> dict[int, list[tuple[int, int]]]:
         """Alle geslaagde lezingen per track, op volgorde van beeld (voor het spelersgeheugen)."""
@@ -129,9 +160,9 @@ class RugnummerStemmer:
     def overzicht(self) -> list[dict]:
         rijen = []
         for tid, s in sorted(self._tracks.items()):
-            if not s.teller:
+            if not s.teller and tid not in self._vast:
                 continue
-            beste, stemmen = s.teller.most_common(1)[0]
+            beste, stemmen = s.teller.most_common(1)[0] if s.teller else (None, 0)
             rijen.append({"track_id": tid, "nummer": self.nummer(tid), "meest_gelezen": beste, "stemmen": stemmen,
-                          "lezingen": sum(s.teller.values())})
+                          "lezingen": sum(s.teller.values()), "geerfd": tid in self._geerfd})
         return rijen
