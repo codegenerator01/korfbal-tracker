@@ -61,7 +61,7 @@
 
   <section class="kaart">
     <h2>Selecties</h2>
-    <p class="stil">Vul per ploeg in welk rugnummer bij wie hoort. Kies bij een analyse de twee ploegen: dan telt de app alleen nummers die echt bestaan, en zie je namen in plaats van nummers.</p>
+    <p class="stil">Vul per ploeg in welk rugnummer bij wie hoort. Kies bij een analyse de twee ploegen: dan telt de app alleen nummers die echt bestaan, en zie je namen in plaats van nummers. Kies je geen ploegen, dan maakt de app ze na de analyse zelf aan met de gelezen rugnummers; je vult dan alleen de namen in.</p>
     <div id="ploegen"></div>
     <form id="ploeg-form">
       <input id="ploeg-naam" placeholder="Naam ploeg, bijv. eigen club 1" required maxlength="80">
@@ -94,6 +94,7 @@
     <label class="stil"><input type="checkbox" name="korf" checked> Korf zoeken</label>
     <label class="stil"><input type="checkbox" name="rugnummers" checked> Rugnummers lezen</label>
     <label class="stil">Ploegen <select name="ploeg1" class="ploeg-keuze"></select> tegen <select name="ploeg2" class="ploeg-keuze"></select></label>
+    <span class="stil">Geen ploegen gekozen? Dan maakt de app ze na de analyse zelf aan met de gelezen rugnummers.</span>
     <button type="submit">Start analyse</button>
   </form>
 </template>
@@ -179,7 +180,7 @@ function voortgangBalk(fractie, label, extra) {
 function analyseForm(videoId) {
   const form = $("#analyse-template").content.firstElementChild.cloneNode(true);
   for (const keuze of form.querySelectorAll(".ploeg-keuze"))
-    keuze.replaceChildren(el("option", { value: "" }, "geen"), ...ploegenLijst.map((p) => el("option", { value: p.id }, p.naam)));
+    keuze.replaceChildren(el("option", { value: "" }, "automatisch"), ...ploegenLijst.map((p) => el("option", { value: p.id }, p.naam)));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const d = new FormData(form);
@@ -250,21 +251,50 @@ function spelersBlok(j) {
   const metNummer = d.spelers.filter((p) => p.rugnummer !== null);
   const zonder = d.spelers.length - metNummer.length;
   const ploegNaam = (t) => (d.koppeling[t] && d.koppeling[t].naam) || `team ${t}`;
+  const kleuren = (j.samenvatting && j.samenvatting.team_kleuren) || {};
+  const stip = (t) => kleuren[t] ? el("span", { class: "stip", style: `background:${kleuren[t]}` }) : null;
+  const naamCel = (p) => {
+    const ploeg = d.koppeling[p.team];
+    if (!ploeg) return el("span", { class: "stil" }, "geen ploeg");
+    // Naam direct hier invullen: wordt in de selectie van de ploeg bewaard.
+    const invoer = el("input", { value: p.naam || "", placeholder: "naam invullen", maxlength: "80" });
+    invoer.addEventListener("change", async () => {
+      try {
+        await api(`/api/ploegen/${ploeg.id}/spelers/${p.rugnummer}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam: invoer.value.trim() }) });
+        p.naam = invoer.value.trim(); invoer.style.borderColor = "var(--accent)"; verversPloegen();
+      } catch (err) { alert("Opslaan mislukt: " + err.message); }
+    });
+    return invoer;
+  };
   const rijen = metNummer.map((p) => el("tr", {},
-    el("td", {}, ploegNaam(p.team)), el("td", {}, String(p.rugnummer)),
-    el("td", {}, p.naam || el("span", { class: "stil" }, "niet in selectie")),
+    el("td", {}, stip(p.team), ploegNaam(p.team)), el("td", {}, String(p.rugnummer)),
+    el("td", {}, naamCel(p)),
     el("td", {}, mmss(p.beelden * stap / fps)), el("td", {}, mmss(p.eerste_beeld / fps))));
-  return el("div", {}, knop,
+  const geenPloegen = !d.koppeling.A && !d.koppeling.B;
+  const maakKnop = geenPloegen ? el("button", { class: "licht", onclick: async () => {
+    try { await api(`/api/jobs/${j.id}/ploegen-maken`, { method: "POST" }); spelerCache[j.id] = await api(`/api/jobs/${j.id}/spelers`); laatsteJobs = ""; verversPloegen(); verversJobs(); }
+    catch (err) { alert("Ploegen maken mislukt: " + err.message); }
+  } }, "Maak ploegen van deze analyse") : null;
+  return el("div", {}, knop, maakKnop,
     el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Ploeg"), el("th", {}, "Nr"), el("th", {}, "Naam"), el("th", {}, "Tijd in beeld"), el("th", {}, "Eerst gezien"))),
       el("tbody", {}, ...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 5, class: "stil" }, "Geen rugnummers gelezen."))]))),
     zonder ? el("div", { class: "stil" }, `${zonder} stukjes speler zonder leesbaar nummer (te kort, te ver weg of gedraaid).`) : null);
+}
+
+function hernoemForm(p) {
+  const naam = el("input", { value: p.naam, maxlength: "80", required: "" });
+  return el("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api(`/api/ploegen/${p.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam: naam.value }) }); verversPloegen(); }
+    catch (err) { alert("Hernoemen mislukt: " + err.message); }
+  } }, naam, el("button", { type: "submit", class: "licht" }, "Hernoemen"));
 }
 
 async function verversPloegen() {
   ploegenLijst = await api("/api/ploegen");
   const blokken = ploegenLijst.map((p) => {
     const nummer = el("input", { class: "kort", type: "number", min: "0", max: "99", placeholder: "nr", required: "" });
-    const naam = el("input", { placeholder: "naam", required: "", maxlength: "80" });
+    const naam = el("input", { placeholder: "naam (mag later)", maxlength: "80" });
     const form = el("form", { onsubmit: async (e) => {
       e.preventDefault();
       try {
@@ -272,13 +302,21 @@ async function verversPloegen() {
         await verversPloegen();
       } catch (err) { alert("Opslaan mislukt: " + err.message); }
     } }, nummer, naam, el("button", { type: "submit" }, "Opslaan"));
-    const rijen = p.spelers.map((s) => el("tr", {}, el("td", {}, String(s.nummer)), el("td", {}, s.naam),
+    const naamInvoer = (s) => {
+      const i = el("input", { value: s.naam || "", placeholder: "naam invullen", maxlength: "80" });
+      i.addEventListener("change", async () => {
+        try { await api(`/api/ploegen/${p.id}/spelers/${s.nummer}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam: i.value.trim() }) }); i.style.borderColor = "var(--accent)"; }
+        catch (err) { alert("Opslaan mislukt: " + err.message); }
+      });
+      return i;
+    };
+    const rijen = p.spelers.map((s) => el("tr", {}, el("td", {}, String(s.nummer)), el("td", {}, naamInvoer(s)),
       el("td", {}, el("button", { class: "licht", title: "Verwijderen", onclick: async () => {
         await api(`/api/ploegen/${p.id}/spelers/${s.nummer}`, { method: "DELETE" }); verversPloegen();
       } }, "✕"))));
     return el("details", { style: "padding:6px 0;border-bottom:1px solid var(--lijn)" },
-      el("summary", {}, el("b", {}, p.naam), el("span", { class: "stil" }, ` · ${p.spelers.length} spelers`)),
-      el("table", {}, el("tbody", {}, ...rijen)), form,
+      el("summary", {}, el("b", {}, p.naam), el("span", { class: "stil" }, ` · ${p.spelers.length} spelers${p.spelers.some((x) => !x.naam) ? ` · ${p.spelers.filter((x) => !x.naam).length} zonder naam` : ""}`)),
+      el("table", {}, el("tbody", {}, ...rijen)), form, hernoemForm(p),
       el("button", { class: "licht", onclick: async () => {
         if (!confirm(`Ploeg "${p.naam}" verwijderen?`)) return;
         await api(`/api/ploegen/${p.id}`, { method: "DELETE" }); verversPloegen();

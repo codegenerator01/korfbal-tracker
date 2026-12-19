@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from .config import Config
 from .db import Database
 from .annotaties import KLASSEN, exporteer_coco, haal_beelden, kies_beelden, voorinvulling
-from .selectie import lees_spelers, spelers_met_namen
+from .selectie import lees_spelers, spelers_met_namen, stel_selecties_voor
 from .wol import wek
 
 log = logging.getLogger("korfbal.server")
@@ -70,7 +70,7 @@ class PloegVerzoek(BaseModel):
 
 
 class SpelerVerzoek(BaseModel):
-    naam: str = Field(min_length=1, max_length=80)
+    naam: str = Field("", max_length=80)  # leeg mag: nummer bekend, naam nog niet
 
 
 class YoutubeVerzoek(BaseModel):
@@ -337,6 +337,44 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         uit["fps"] = (job.get("samenvatting") or {}).get("fps")
         return uit
 
+    def maak_selecties_uit_analyse(job_id: int) -> list[dict]:
+        """Maakt twee ploegen met de gelezen rugnummers (namen nog leeg) en koppelt ze aan de analyse."""
+        job = db.job(job_id)
+        pad = cfg.resultaat_map / str(job_id) / "spelers.csv"
+        if not job or not pad.exists():
+            raise HTTPException(404, "Geen spelers voor deze analyse")
+        if job["instellingen"].get("ploegen"):
+            raise HTTPException(409, "Deze analyse heeft al ploegen")
+        voorstel = stel_selecties_voor(lees_spelers(pad))
+        titel = (db.video(job["video_id"]) or {}).get("titel") or f"video {job['video_id']}"
+        bestaande = {p["naam"].lower() for p in db.ploegen()}
+        ids = []
+        for team in ("A", "B"):
+            naam = f"Team {team} · {titel[:50]} (#{job_id})"
+            while naam.lower() in bestaande:
+                naam += "'"
+            ploeg_id = db.nieuwe_ploeg(naam)
+            for nummer in voorstel[team]:
+                db.zet_speler(ploeg_id, nummer, "")
+            ids.append(ploeg_id)
+        instellingen = dict(job["instellingen"], ploegen=ids, ploegen_automatisch=True)
+        db.zet_job_instellingen(job_id, instellingen)
+        return [db.ploeg(i) for i in ids]
+
+    @app.post("/api/jobs/{job_id}/ploegen-maken")
+    def ploegen_maken(job_id: int):
+        return maak_selecties_uit_analyse(job_id)
+
+    @app.patch("/api/ploegen/{ploeg_id}")
+    def hernoem_ploeg(ploeg_id: int, v: PloegVerzoek):
+        naam = v.naam.strip()
+        if any(p["naam"].lower() == naam.lower() and p["id"] != ploeg_id for p in db.ploegen()):
+            raise HTTPException(409, "Die naam bestaat al")
+        if not db.ploeg(ploeg_id):
+            raise HTTPException(404, "Ploeg bestaat niet")
+        db.hernoem_ploeg(ploeg_id, naam)
+        return db.ploeg(ploeg_id)
+
     @app.get("/api/ploegen")
     def ploegen():
         return db.ploegen()
@@ -443,6 +481,11 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         finally:
             tijdelijk.unlink(missing_ok=True)
         db.job_klaar(job_id, samenvatting)
+        if not job["instellingen"].get("ploegen") and (doel / "spelers.csv").exists():
+            try:
+                maak_selecties_uit_analyse(job_id)
+            except Exception:  # een mislukte voorinvulling mag het resultaat niet blokkeren
+                log.exception("Ploegen automatisch aanmaken mislukt voor analyse %s", job_id)
         return {"ok": True}
 
     @app.post("/api/worker/jobs/{job_id}/fail", dependencies=[Depends(alleen_worker)])

@@ -284,3 +284,37 @@ def test_selecties_en_namen_bij_spelers(omgeving):
 
     client.delete(f"/api/ploegen/{uit['id']}")
     assert [x["naam"] for x in client.get("/api/ploegen").json()] == ["Thuis 1"]
+
+
+def test_zonder_ploegen_worden_ze_na_de_analyse_aangemaakt(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/youtube", json={"url": "https://www.youtube.com/watch?v=abc"}).json()
+    wacht_op_download(client, v["id"])
+    job = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+    assert job["instellingen"]["ploegen"] == [] and job["instellingen"]["toegestane_nummers"] is None
+
+    def analyse(video, uit_map, inst, voortgang):
+        s = nep_analyse(video, uit_map, inst, voortgang)
+        # 33 maar heel even gezien: vrijwel zeker fout gelezen, dus niet in de ploeg.
+        (uit_map / "spelers.csv").write_text(
+            "speler,team,rugnummer,tracks,eerste_beeld,laatste_beeld,beelden\n"
+            "1,A,9,1,0,500,300\n2,B,7,2,10,800,400\n3,B,12,3,20,900,350\n4,B,33,4,30,40,3\n5,A,,5,1,9,9\n")
+        return s
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=tmp / "busy", analyse=analyse,
+                    client=client, voortgang_interval_s=0)
+    assert worker.ronde() is True
+    ploegen = client.get("/api/ploegen").json()
+    assert sorted([s["nummer"] for s in p["spelers"]] for p in ploegen) == [[7, 12], [9]]
+    d = client.get(f"/api/jobs/{job['id']}/spelers").json()
+    assert d["koppeling"]["A"]["naam"].startswith("Team A") and d["koppeling"]["B"]["naam"].startswith("Team B")
+    assert all(s["naam"] is None for s in d["spelers"])
+
+    # Namen invullen en de ploeg hernoemen, daarna zie je ze bij de spelers.
+    b = d["koppeling"]["B"]["id"]
+    client.put(f"/api/ploegen/{b}/spelers/7", json={"naam": "Anna"})
+    assert client.patch(f"/api/ploegen/{b}", json={"naam": "Unitas 1"}).json()["naam"] == "Unitas 1"
+    d = client.get(f"/api/jobs/{job['id']}/spelers").json()
+    assert {s["rugnummer"]: s["naam"] for s in d["spelers"] if s["team"] == "B"}[7] == "Anna"
+    assert d["koppeling"]["B"]["naam"] == "Unitas 1"
+    assert client.post(f"/api/jobs/{job['id']}/ploegen-maken").status_code == 409  # heeft er al

@@ -18,3 +18,11 @@ def test_koppeling_volgt_de_gelezen_nummers():
 def test_onbekend_nummer_heeft_geen_naam():
     d = spelers_met_namen([sp("A", 7), sp("A", 33)], [THUIS])
     assert [(s["rugnummer"], s["naam"], s["ploeg"]) for s in d["spelers"]] == [(7, "Anna", "Thuis"), (33, None, "Thuis")]
+
+
+def test_voorstel_laat_kort_geziene_nummers_weg():
+    from korfbal_tracker.server.selectie import stel_selecties_voor
+
+    spelers = [dict(sp("A", 7), beelden=100), dict(sp("A", 7), beelden=50), dict(sp("A", 71), beelden=5),
+               dict(sp("B", 3), beelden=30), dict(sp("?", 9), beelden=500), dict(sp("B", None), beelden=900)]
+    assert stel_selecties_voor(spelers) == {"A": [7], "B": [3]}
