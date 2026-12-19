@@ -119,6 +119,17 @@ class TrackTeamStemmer:
             return
         self._stemmen[track_id][team] += 1
 
+    def moet_stemmen(self, track_id: int, beeld_nr: int, zeker_na: int = 15, elk_zeker: int = 10) -> bool:
+        """Kleur bepalen kost processortijd: is een track al zeker (15 stemmen, ruime meerderheid),
+        dan nog maar elk 10e beeld, zodat een wissel van speler nog wel opvalt."""
+        stemmen = self._stemmen.get(track_id)
+        if not stemmen:
+            return True
+        totaal = sum(stemmen.values())
+        if totaal < zeker_na or stemmen.most_common(1)[0][1] < 0.9 * totaal:
+            return True
+        return beeld_nr % elk_zeker == track_id % elk_zeker
+
     def team(self, track_id: int) -> int:
         stemmen = self._stemmen.get(track_id)
         if not stemmen or sum(stemmen.values()) < self.min_stemmen:

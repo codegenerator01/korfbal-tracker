@@ -61,6 +61,7 @@ def test_pijplijn_eind_tot_eind(tmp_path):
     assert (uit / "analyse.mp4").stat().st_size > 0
     assert (uit / "balbezit.csv").exists()
     assert set(s.balbezit["procent_van_tijd"]) == {"A", "B", "onbekend"}
+    assert "gpu_thread_detectie" in s.tijden and "tracking_teams" in s.tijden
     assert s.beelden_geanalyseerd == N
     assert s.beelden_met_bal == N
 
@@ -105,8 +106,9 @@ def test_rfdetr_batch_splitst_spelers_en_bal():
     from korfbal_tracker.detect import RFDETRDetector
 
     class NepModel:
-        def predict(self, beelden, threshold):
+        def predict(self, beelden, threshold, include_source_image=True):
             assert isinstance(beelden, list)
+            assert include_source_image is False  # anders kopieert RF-DETR elk beeld nog een keer
             uit = []
             for _ in beelden:
                 d = sv.Detections(xyxy=np.array([[0, 0, 10, 20], [5, 5, 8, 8], [1, 1, 4, 4]], float),
@@ -117,6 +119,7 @@ def test_rfdetr_batch_splitst_spelers_en_bal():
 
     det = object.__new__(RFDETRDetector)
     det.model, det.drempel_speler, det.drempel_bal, det.fp16 = NepModel(), 0.4, 0.25, False
+    det.gpu_voorbewerking = True  # zonder CUDA valt hij vanzelf terug op de processor
     resultaat = det.batch([np.zeros((20, 20, 3), np.uint8)] * 3)
     assert len(resultaat) == 3
     assert len(resultaat[0].spelers) == 1
@@ -184,3 +187,34 @@ def test_rugnummers_buiten_de_selectie_tellen_niet(tmp_path, monkeypatch):
                   nummer_lezer=lezer)
     alle = s.rugnummers["nummers_per_team"]["A"] + s.rugnummers["nummers_per_team"]["B"]
     assert alle == [7] and s.fps == FPS
+
+
+def test_verklein_schaalt_alles_mee():
+    from korfbal_tracker.balbezit import BalStatus
+    from korfbal_tracker.korf import Korf
+    from korfbal_tracker.pipeline import _verklein
+
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    spelers = sv.Detections(xyxy=np.array([[100.0, 200, 300, 400]]), tracker_id=np.array([3]))
+    bal = sv.Detections.empty()
+    status = BalStatus(zichtbaar=False, positie=(1000.0, 500.0), bezitter=3, team=0, seconden_weg=1.0)
+    uit = _verklein((frame, spelers, np.array([0]), bal, status, {}, [Korf((10, 20, 30, 40), 0.9)], [7]),
+                    0.5, (960, 540))
+    assert uit[0].shape == (540, 960, 3)
+    assert uit[1].xyxy.tolist() == [[50, 100, 150, 200]] and spelers.xyxy[0, 0] == 100  # origineel onaangetast
+    assert uit[4].positie == (500.0, 250.0) and uit[6][0].xyxy == (5, 10, 15, 20)
+
+
+def test_gpu_voorloper_geeft_fouten_door(tmp_path):
+    import pytest
+
+    from korfbal_tracker.pipeline import Tijden, _GpuVoorloper
+
+    class Kapot:
+        def __call__(self, frame):
+            raise ValueError("GPU stuk")
+
+    gpu = _GpuVoorloper(iter([[np.zeros((4, 4, 3), np.uint8)]]), Kapot(), None, 1, Tijden())
+    with pytest.raises(ValueError, match="GPU stuk"):
+        list(gpu)
+    gpu.stop()

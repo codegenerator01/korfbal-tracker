@@ -119,6 +119,11 @@ def naar_h264(pad: Path) -> None:
     """Zet de analysevideo om naar H.264, zodat hij in de browser afspeelt. Slaat over zonder FFmpeg."""
     if not pad.exists() or shutil.which("ffmpeg") is None:
         return
+    if shutil.which("ffprobe"):
+        codec = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=codec_name", "-of", "csv=p=0", str(pad)], capture_output=True, text=True)
+        if codec.stdout.strip() == "h264":
+            return  # de pijplijn schreef al H.264 (via FFmpeg of NVENC): niet nog eens omzetten
     tijdelijk = pad.with_name(pad.stem + ".h264.mp4")
     r = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(pad), "-c:v", "libx264", "-preset", "veryfast",
