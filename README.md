@@ -4,7 +4,51 @@ Korfbalwedstrijden analyseren op basis van video. Het einddoel: per speler zien 
 
 **Stand: fase 0.** Het programma herkent spelers en de bal met een standaardmodel, volgt spelers over de tijd, deelt ze in twee teams op shirtkleur en schrijft een video met kaders plus een CSV met alle posities. Rugnummers, goals en assists komen in de volgende fases.
 
-## Installatie (Windows, NVIDIA-videokaart)
+## Thuis-opzet: Pi als host, GPU-pc op afroep
+
+De Raspberry Pi 5 staat altijd aan en draait de webapp, de database, de wachtrij en de video-opslag op de SSD. De Ubuntu-pc met de RTX 4060 slaapt en wordt alleen gewekt als er een analyse klaarstaat. Dit volgt hetzelfde patroon als de gpu-worker van werkmaat-buddy, en draait daar naast.
+
+```
+Browser ──► Pi :8010  (webapp, SQLite, video's op SSD, wachtrij)
+              │  wake-on-LAN als er werk ligt en de worker slaapt
+              ▼
+            GPU-pc (korfbal-worker)
+              vraagt elke 3 s om werk ─► haalt video op ─► analyseert ─► stuurt zip met resultaat terug
+              zolang hij bezig is staat /var/lib/korfbal-worker/busy, zodat autosuspend wacht
+```
+
+**Op de Pi** (in `/home/pi/korfbal-tracker`):
+
+```bash
+git clone https://github.com/codegenerator01/korfbal-tracker.git
+cd korfbal-tracker
+bash deploy/pi/install.sh
+sudo nano /etc/korfbal.env        # KORFBAL_GPU_MAC invullen (zelfde als GPU_MAC van werkmaat-buddy)
+sudo systemctl restart korfbal-server
+```
+
+Open daarna `http://192.168.1.158:8010`. Poort 8000 blijft van werkmaat-buddy. Het token voor de worker staat in `/etc/korfbal.env`.
+
+**Op de GPU-pc** (Ubuntu):
+
+```bash
+git clone https://github.com/codegenerator01/korfbal-tracker.git
+cd korfbal-tracker
+sudo bash deploy/gpu/install.sh
+sudo nano /etc/korfbal-worker.env # KORFBAL_WORKER_TOKEN invullen (zelfde als op de Pi)
+sudo systemctl restart korfbal-worker
+journalctl -u korfbal-worker -f   # moet "Worker ... gestart (GPU: NVIDIA GeForce RTX 4060 ...)" tonen
+```
+
+Het installatiescript voegt in `/usr/local/bin/autosuspend.sh` een regel toe naast die voor `buddy-worker/busy`, zodat de pc wakker blijft zolang een analyse loopt. Er wordt eerst een back-up gemaakt.
+
+**Gebruik:** plak in de webapp een YouTube-link of upload een video, klik bij de video op *Analyseren*, kies eventueel een fragment, en kijk het resultaat (video met kaders, cijfers en CSV) terug in de webapp.
+
+De webapp heeft geen inlog. Laat poort 8010 dus alleen op je thuisnetwerk bereikbaar, niet via Cloudflare. De worker-endpoints weigeren verkeer via Cloudflare sowieso.
+
+## Lokaal draaien op één pc (Windows, NVIDIA-videokaart)
+
+Zonder Pi kun je de analyse ook direct op één pc draaien, via de opdrachtregel.
 
 1. Installeer **Python 3.12** via [python.org](https://www.python.org/downloads/). Vink bij de installatie "Add python.exe to PATH" aan.
 2. Installeer **Git** via [git-scm.com](https://git-scm.com/download/win) en haal de code op:
@@ -23,7 +67,7 @@ Korfbalwedstrijden analyseren op basis van video. Het einddoel: per speler zien 
    ```
 5. Installeer dit project:
    ```powershell
-   pip install -e .[dev]
+   pip install -e .[gpu]
    ```
 6. Controleer of de videokaart gebruikt wordt. Dit moet `True` en de naam van je kaart tonen:
    ```powershell
@@ -90,11 +134,12 @@ Het standaardmodel is getraind op alledaagse foto's, niet op korfbal. Daarom:
 
 ## Tests
 
-```powershell
+```bash
+pip install -e .[dev]
 pytest
 ```
 
-De tests draaien zonder modelgewichten, op een kunstmatige video.
+De tests draaien zonder modelgewichten en zonder netwerk: een kunstmatige video voor de analyse, en een nep-analyse om Pi-server en worker samen te testen.
 
 ## Projectstructuur
 
@@ -106,6 +151,11 @@ src/korfbal_tracker/
   teams.py      teamindeling op shirtkleur en stemmen per track
   pipeline.py   alles aan elkaar: detecteren, volgen, indelen, wegschrijven
   frames.py     losse beelden exporteren om te labelen
+  server/       Pi: webapp (FastAPI + static/index.html), database, wachtrij, wake-on-LAN
+  worker/       GPU-pc: haalt analyses op bij de Pi en voert ze uit
+deploy/
+  pi/           installatiescript en systemd-service voor de Pi
+  gpu/          installatiescript en systemd-service voor de GPU-pc
 data/
   selectie.voorbeeld.csv   voorbeeld van een spelerslijst (team, rugnummer, naam)
 ```

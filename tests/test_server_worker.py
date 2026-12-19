@@ -1,0 +1,142 @@
+"""Pi-server en GPU-worker samen, zonder netwerk en zonder modelgewichten."""
+
+import io
+import json
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from korfbal_tracker.server.app import maak_app
+from korfbal_tracker.server.config import Config
+from korfbal_tracker.server.wol import magic_packet
+from korfbal_tracker.worker.worker import Worker
+
+TOKEN = "geheim"
+
+
+@pytest.fixture
+def omgeving(tmp_path):
+    gewekt = []
+    cfg = Config(data_map=tmp_path / "ssd", worker_token=TOKEN, gpu_mac="aa:bb:cc:dd:ee:ff")
+
+    def nep_download(url, map_):
+        pad = Path(map_) / "wedstrijd.mp4"
+        pad.write_bytes(b"nep-video" * 100)
+        return pad
+
+    app = maak_app(cfg, wek_functie=lambda *a: gewekt.append(a), start_planner=False, downloader=nep_download)
+    return TestClient(app), app, gewekt, tmp_path
+
+
+def wacht_op_download(client, vid):
+    for _ in range(50):
+        if client.get("/api/videos").json()[0]["status"] != "downloaden":
+            return
+        time.sleep(0.02)
+
+
+def nep_analyse(video, uit_map, inst, voortgang):
+    assert video.read_bytes().startswith(b"nep-video")
+    uit_map.mkdir(parents=True)
+    voortgang(0.5, "analyseren")
+    samenvatting = {"beelden_geanalyseerd": 10, "beelden_met_bal": 4, "tracks_per_team": {"A": 8, "B": 8, "?": 2},
+                    "instellingen": inst}
+    (uit_map / "samenvatting.json").write_text(json.dumps(samenvatting))
+    (uit_map / "detecties.csv").write_text("beeld,tijd_s\n0,0.00\n")
+    return samenvatting
+
+
+def test_magic_packet():
+    p = magic_packet("AA-BB-CC-DD-EE-FF")
+    assert len(p) == 102 and p[:6] == b"\xff" * 6 and p[6:12] == bytes.fromhex("aabbccddeeff")
+    with pytest.raises(ValueError):
+        magic_packet("geen-mac")
+
+
+def test_hele_ronde_van_youtube_tot_resultaat(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/youtube", json={"url": "https://www.youtube.com/watch?v=abc"}).json()
+    wacht_op_download(client, v["id"])
+    assert client.get("/api/videos").json()[0]["status"] == "klaar"
+
+    job = client.post(f"/api/videos/{v['id']}/analyse", json={"start": 60, "eind": 120, "model": "small"}).json()
+    assert job["status"] == "wachtrij"
+    assert len(gewekt) == 1, "een nieuwe analyse wekt de GPU-pc direct"
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=tmp / "busy", analyse=nep_analyse,
+                    client=client, voortgang_interval_s=0)
+    assert worker.ronde() is True
+    assert not (tmp / "busy").exists(), "busy-bestand moet na afloop weg zijn"
+
+    j = client.get("/api/jobs").json()[0]
+    assert j["status"] == "klaar" and j["voortgang"] == 1
+    assert j["samenvatting"]["tracks_per_team"]["A"] == 8
+    assert j["instellingen"]["model"] == "small"
+    assert client.get(f"/resultaten/{j['id']}/detecties.csv").text.startswith("beeld")
+
+    # Worker is nu online: geen nieuw wekpakket, en zonder werk doet de worker niets.
+    assert client.get("/api/status").json()["worker"]["online"] is True
+    assert worker.ronde() is False
+
+
+def test_worker_endpoints_vragen_token_en_weigeren_cloudflare(omgeving):
+    client, *_ = omgeving
+    assert client.post("/api/worker/next").status_code == 401
+    assert client.post("/api/worker/next", headers={"Authorization": "Bearer fout"}).status_code == 401
+    r = client.post("/api/worker/next", headers={"Authorization": f"Bearer {TOKEN}", "CF-Ray": "123"})
+    assert r.status_code == 403
+
+
+def test_mislukte_analyse_wordt_gemeld(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("wedstrijd.mp4", b"nep-video", "video/mp4")}).json()
+    client.post(f"/api/videos/{v['id']}/analyse", json={})
+
+    def kapot(*a):
+        raise RuntimeError("CUDA out of memory")
+
+    worker = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=None, analyse=kapot, client=client)
+    worker.ronde()
+    j = client.get("/api/jobs").json()[0]
+    assert j["status"] == "fout" and "CUDA out of memory" in j["fout"]
+
+
+def test_vastgelopen_analyse_gaat_terug_in_wachtrij_en_geeft_het_daarna_op(omgeving):
+    client, app, gewekt, tmp = omgeving
+    db, cfg = app.state.db, app.state.cfg
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", b"x", "video/mp4")}).json()
+    job = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
+
+    for poging in range(cfg.max_pogingen):
+        assert db.claim_job()["id"] == job["id"]
+        db._q("UPDATE jobs SET laatst_gezien=0 WHERE id=?", (job["id"],))
+        db.herstel_verlopen(cfg.job_verlopen_na_s, cfg.max_pogingen)
+    assert db.job(job["id"])["status"] == "fout"
+
+
+def test_resultaat_zonder_samenvatting_wordt_geweigerd(omgeving):
+    client, app, *_ = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", b"x", "video/mp4")}).json()
+    client.post(f"/api/videos/{v['id']}/analyse", json={})
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    job = client.post("/api/worker/next", headers=h).json()["job"]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("../../etc/passwd", "nee")
+    r = client.post(f"/api/worker/jobs/{job['id']}/result", content=buf.getvalue(), headers=h)
+    assert r.status_code == 400
+
+
+def test_wekker_wacht_tussen_wekpakketten(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", b"x", "video/mp4")}).json()
+    client.post(f"/api/videos/{v['id']}/analyse", json={})
+    assert len(gewekt) == 1
+    app.state.wekker.tik()
+    assert len(gewekt) == 1, "binnen 180 s geen tweede wekpakket"
+    app.state.wekker.laatst_gewekt -= 200
+    app.state.wekker.tik()
+    assert len(gewekt) == 2

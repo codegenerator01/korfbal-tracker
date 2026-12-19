@@ -13,6 +13,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import supervision as sv
@@ -54,14 +55,24 @@ def _beeld_bereik(info: sv.VideoInfo, inst: Instellingen) -> tuple[int, int]:
     return start, eind
 
 
-def leer_teams(video: Path, detector: Detector, inst: Instellingen) -> TeamIndeler:
+Voortgang = Callable[[float, str], None]
+"""Wordt aangeroepen met (fractie 0..1, omschrijving), bijvoorbeeld om de Pi op de hoogte te houden."""
+
+
+def _geen_voortgang(fractie: float, stap: str) -> None:
+    pass
+
+
+def leer_teams(video: Path, detector: Detector, inst: Instellingen, voortgang: Voortgang = _geen_voortgang) -> TeamIndeler:
     """Leert de twee shirtkleuren uit een steekproef van beelden verspreid over het fragment."""
     info = sv.VideoInfo.from_video_path(str(video))
     start, eind = _beeld_bereik(info, inst)
     stap = max((eind - start) // max(inst.team_leer_beelden, 1), 1)
     uitsnedes = []
     beelden = sv.get_video_frames_generator(str(video), stride=stap, start=start, end=eind)
-    for frame in tqdm(beelden, desc="Shirtkleuren leren", total=(eind - start) // stap):
+    totaal = max((eind - start) // stap, 1)
+    for i, frame in enumerate(tqdm(beelden, desc="Shirtkleuren leren", total=totaal)):
+        voortgang(0.05 * i / totaal, "shirtkleuren leren")
         det = detector(frame).spelers
         for xyxy in det.xyxy:
             u = romp_uitsnede(frame, xyxy)
@@ -77,6 +88,7 @@ def analyseer(
     uitvoer_map: Path,
     detector: Detector,
     inst: Instellingen | None = None,
+    voortgang: Voortgang = _geen_voortgang,
 ) -> Samenvatting:
     inst = inst or Instellingen()
     video = Path(video)
@@ -86,7 +98,7 @@ def analyseer(
     info = sv.VideoInfo.from_video_path(str(video))
     start, eind = _beeld_bereik(info, inst)
 
-    indeler = leer_teams(video, detector, inst)
+    indeler = leer_teams(video, detector, inst, voortgang)
     team_kleuren = [sv.Color(r=r, g=g, b=b) for (b, g, r) in indeler.team_kleuren_bgr()]
 
     from trackers import ByteTrackTracker
@@ -110,7 +122,9 @@ def analyseer(
         sink_ctx = sv.VideoSink(str(video_pad), uit_info) if inst.schrijf_video else nullcontext()
         with sink_ctx as sink:
             beelden = sv.get_video_frames_generator(str(video), stride=inst.stap, start=start, end=eind)
-            for i, frame in enumerate(tqdm(beelden, desc="Analyseren", total=(eind - start) // inst.stap)):
+            totaal = max((eind - start) // inst.stap, 1)
+            for i, frame in enumerate(tqdm(beelden, desc="Analyseren", total=totaal)):
+                voortgang(0.05 + 0.95 * i / totaal, "analyseren")
                 nr = start + i * inst.stap
                 tijd = nr / info.fps
                 det = detector(frame)

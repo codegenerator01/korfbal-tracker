@@ -1,0 +1,240 @@
+"""GPU-worker: draait op de Ubuntu-pc met de RTX 4060.
+
+Werkt volgens hetzelfde pull-patroon als de gpu-worker van werkmaat-buddy:
+- elke paar seconden vraagt de worker de Pi om werk (``POST /api/worker/next``);
+- zolang een analyse loopt, staat er een busy-bestand, zodat autosuspend de pc wakker houdt;
+- daarna stuurt hij het resultaat als zip terug en wordt de pc vanzelf weer stil, waarna
+  autosuspend hem na 30 seconden laat slapen.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import socket
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+from typing import Callable
+
+import httpx
+
+from .. import __version__
+
+log = logging.getLogger("korfbal.worker")
+
+AnalyseFunctie = Callable[[Path, Path, dict, Callable[[float, str], None]], dict]
+
+
+class Afgebroken(Exception):
+    """De Pi wil deze analyse niet meer (verlopen of opnieuw ingepland)."""
+
+
+def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callable[[float, str], None]) -> dict:
+    """Draait de korfbal-pijplijn (fase 0) op de GPU."""
+    from dataclasses import asdict
+
+    from ..pipeline import Instellingen, analyseer
+
+    detector = _detector(inst.get("model", "medium"))
+    instellingen = Instellingen(start_s=float(inst.get("start") or 0), eind_s=inst.get("eind"),
+                                stap=int(inst.get("stap") or 1))
+    return asdict(analyseer(video, uit_map, detector, instellingen, voortgang))
+
+
+_DETECTORS: dict = {}
+
+
+def _detector(model: str):
+    from ..detect import RFDETRDetector
+
+    if model not in _DETECTORS:  # model één keer laden en daarna hergebruiken
+        _DETECTORS.clear()
+        _DETECTORS[model] = RFDETRDetector(model)
+    return _DETECTORS[model]
+
+
+def naar_h264(pad: Path) -> None:
+    """Zet de analysevideo om naar H.264, zodat hij in de browser afspeelt. Slaat over zonder FFmpeg."""
+    if not pad.exists() or shutil.which("ffmpeg") is None:
+        return
+    tijdelijk = pad.with_name(pad.stem + ".h264.mp4")
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(pad), "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tijdelijk)],
+        capture_output=True, text=True,
+    )
+    if r.returncode == 0:
+        tijdelijk.replace(pad)
+    else:
+        log.warning("FFmpeg mislukt, originele video blijft: %s", r.stderr.strip()[:300])
+        tijdelijk.unlink(missing_ok=True)
+
+
+def gpu_naam() -> str | None:
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+class Worker:
+    def __init__(
+        self,
+        pi_url: str,
+        token: str,
+        werk_map: Path,
+        busy_bestand: Path | None = Path("/var/lib/korfbal-worker/busy"),
+        analyse: AnalyseFunctie = standaard_analyse,
+        client: httpx.Client | None = None,
+        naam: str | None = None,
+        voortgang_interval_s: float = 5.0,
+        heartbeat_interval_s: float = 20.0,
+    ) -> None:
+        self.http = client or httpx.Client(base_url=pi_url.rstrip("/"), timeout=httpx.Timeout(60, connect=10))
+        self.http.headers["Authorization"] = f"Bearer {token}"
+        self.werk_map = Path(werk_map)
+        self.busy_bestand = busy_bestand
+        self.analyse = analyse
+        self.naam = naam or socket.gethostname()
+        self.voortgang_interval_s = voortgang_interval_s
+        self.heartbeat_interval_s = heartbeat_interval_s
+        self._laatste_heartbeat = 0.0
+        self._gpu = gpu_naam()
+
+    # --- communicatie met de Pi ---
+
+    def heartbeat(self, forceer: bool = False) -> None:
+        if not forceer and time.time() - self._laatste_heartbeat < self.heartbeat_interval_s:
+            return
+        r = self.http.post("/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__})
+        r.raise_for_status()
+        self._laatste_heartbeat = time.time()
+
+    def _haal_video(self, job: dict) -> Path:
+        cache = self.werk_map / "videos"
+        cache.mkdir(parents=True, exist_ok=True)
+        pad = cache / Path(job["video_naam"]).name
+        with self.http.stream("GET", f"/api/worker/jobs/{job['id']}/video") as r:
+            r.raise_for_status()
+            lengte = int(r.headers.get("content-length") or -1)
+            if pad.exists() and pad.stat().st_size == lengte:
+                return pad  # al eerder opgehaald
+            tijdelijk = pad.with_suffix(pad.suffix + ".deel")
+            with open(tijdelijk, "wb") as f:
+                for stuk in r.iter_bytes(8 * 1024 * 1024):
+                    f.write(stuk)
+            tijdelijk.replace(pad)
+        return pad
+
+    def _voortgang_melder(self, job_id: int) -> Callable[[float, str], None]:
+        laatst = [0.0]
+
+        def meld(fractie: float, stap: str) -> None:
+            if time.time() - laatst[0] < self.voortgang_interval_s:
+                return
+            laatst[0] = time.time()
+            r = self.http.post(f"/api/worker/jobs/{job_id}/progress", json={"voortgang": fractie, "stap": stap})
+            if r.status_code == 409:
+                raise Afgebroken()
+            r.raise_for_status()
+
+        return meld
+
+    @staticmethod
+    def _zip(map_: Path) -> Path:
+        pad = map_.with_suffix(".zip")
+        with zipfile.ZipFile(pad, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for naam in ("analyse.mp4", "detecties.csv", "samenvatting.json"):
+                if (map_ / naam).exists():
+                    # mp4 comprimeert toch niet; de CSV wel
+                    z.write(map_ / naam, naam, compress_type=zipfile.ZIP_STORED if naam.endswith(".mp4") else None)
+        return pad
+
+    @staticmethod
+    def _lees_in_stukken(pad: Path):
+        with open(pad, "rb") as f:
+            while stuk := f.read(8 * 1024 * 1024):
+                yield stuk
+
+    # --- werk ---
+
+    def _bezig(self, aan: bool) -> None:
+        if self.busy_bestand is None:
+            return
+        if aan:
+            self.busy_bestand.parent.mkdir(parents=True, exist_ok=True)
+            self.busy_bestand.touch()
+        else:
+            self.busy_bestand.unlink(missing_ok=True)
+
+    def ronde(self) -> bool:
+        """Vraagt één keer om werk en voert het uit. Geeft True als er een analyse was."""
+        self.heartbeat()
+        r = self.http.post("/api/worker/next")
+        r.raise_for_status()
+        job = r.json().get("job")
+        if not job:
+            return False
+
+        job_id = job["id"]
+        log.info("Analyse %s gestart", job_id)
+        self._bezig(True)
+        uit_map = self.werk_map / "resultaten" / str(job_id)
+        try:
+            melder = self._voortgang_melder(job_id)
+            melder(0.0, "video ophalen")
+            video = self._haal_video(job)
+            if uit_map.exists():
+                shutil.rmtree(uit_map)
+            samenvatting = self.analyse(video, uit_map, job.get("instellingen") or {}, melder)
+            self.http.post(f"/api/worker/jobs/{job_id}/progress",
+                           json={"voortgang": 0.99, "stap": "video omzetten en terugsturen"})
+            naar_h264(uit_map / "analyse.mp4")
+            zip_pad = self._zip(uit_map)
+            r = self.http.post(f"/api/worker/jobs/{job_id}/result", content=self._lees_in_stukken(zip_pad),
+                               headers={"Content-Type": "application/zip"}, timeout=600)
+            r.raise_for_status()
+            log.info("Analyse %s klaar: %s", job_id, samenvatting)
+            shutil.rmtree(uit_map, ignore_errors=True)
+            zip_pad.unlink(missing_ok=True)
+        except Afgebroken:
+            log.warning("Analyse %s afgebroken door de Pi", job_id)
+        except Exception as e:
+            log.exception("Analyse %s mislukt", job_id)
+            try:
+                self.http.post(f"/api/worker/jobs/{job_id}/fail", json={"fout": f"{type(e).__name__}: {e}"})
+            except httpx.HTTPError:
+                pass
+        finally:
+            self._bezig(False)
+        return True
+
+    def draai(self, poll_s: float = 3.0) -> None:
+        log.info("Worker %s gestart (GPU: %s)", self.naam, self._gpu)
+        while True:
+            try:
+                if not self.ronde():
+                    time.sleep(poll_s)
+            except httpx.HTTPError as e:
+                log.warning("Pi niet bereikbaar: %s", e)
+                time.sleep(max(poll_s, 10))
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    pi = os.environ.get("KORFBAL_PI_URL", "http://192.168.1.158:8010")
+    token = os.environ.get("KORFBAL_WORKER_TOKEN")
+    if not token:
+        raise SystemExit("Zet KORFBAL_WORKER_TOKEN (zelfde waarde als op de Pi).")
+    werk = Path(os.environ.get("KORFBAL_WERK_MAP", "/var/lib/korfbal-worker"))
+    busy = Path(os.environ.get("KORFBAL_BUSY_BESTAND", "/var/lib/korfbal-worker/busy"))
+    Worker(pi, token, werk, busy).draai()
+
+
+if __name__ == "__main__":
+    main()
