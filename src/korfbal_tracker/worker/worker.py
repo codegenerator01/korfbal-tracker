@@ -118,7 +118,7 @@ class Worker:
         analyse: AnalyseFunctie = standaard_analyse,
         client: httpx.Client | None = None,
         naam: str | None = None,
-        voortgang_interval_s: float = 5.0,
+        voortgang_interval_s: float = 10.0,
         heartbeat_interval_s: float = 20.0,
     ) -> None:
         # Keep-alive korter dan die van uvicorn op de Pi (5 s), zodat we geen verbinding hergebruiken
@@ -183,7 +183,7 @@ class Worker:
             r = met_herhaling(lambda: self.http.post(
                 f"/api/worker/jobs/{job_id}/progress", json={"voortgang": fractie, "stap": stap}),
                 pogingen=3, slaap=self.slaap)
-        except httpx.TransportError as e:
+        except httpx.HTTPError as e:
             # Een gemiste voortgangsmelding is geen reden om te stoppen: de analyse gaat door.
             log.warning("Voortgang melden mislukt, analyse gaat door: %s", e)
             return

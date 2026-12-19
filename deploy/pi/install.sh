@@ -22,6 +22,7 @@ CRON
 
 sudo cp deploy/pi/korfbal-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now korfbal-server
+sudo systemctl enable korfbal-server
+sudo systemctl restart korfbal-server   # ook bij een update
 echo ">> Klaar. Open http://$(hostname -I | awk '{print $1}'):8010"
 echo ">> Het worker-token staat in /etc/korfbal.env (sudo cat /etc/korfbal.env); dat heb je nodig op de GPU-pc."

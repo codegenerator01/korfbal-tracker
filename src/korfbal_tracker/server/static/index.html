@@ -128,7 +128,7 @@ async function verversStatus() {
   const wekken = s.wekken_ingesteld ? "" : " (wekken niet ingesteld)";
   $("#status").replaceChildren(
     el("span", {}, el("span", { class: "stip" + (w.online ? " aan" : "") }),
-      w.online ? `GPU-pc online${w.gpu ? " · " + w.gpu : ""}` : `GPU-pc slaapt · laatst ${geleden(w.laatst_gezien)}${wekken}`),
+      w.online ? `GPU-pc online${w.gpu ? " · " + w.gpu : ""}${w.versie ? " · worker " + w.versie : ""}` : `GPU-pc slaapt · laatst ${geleden(w.laatst_gezien)}${wekken}`),
     el("span", {}, `${s.wachtend} in wachtrij`),
     el("span", {}, `${s.vrije_ruimte_gb} GB vrij`),
   );

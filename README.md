@@ -44,6 +44,18 @@ Het installatiescript voegt in `/usr/local/bin/autosuspend.sh` een regel toe naa
 
 **Gebruik:** plak in de webapp een YouTube-link of upload een video, klik bij de video op *Analyseren*, kies eventueel een fragment, en kijk het resultaat (video met kaders, cijfers en CSV) terug in de webapp.
 
+**Bijwerken naar een nieuwe versie:**
+
+```bash
+# Op de Pi
+cd ~/korfbal-tracker && git pull && bash deploy/pi/install.sh
+
+# Op de GPU-pc
+cd ~/korfbal-tracker && git pull && sudo bash deploy/gpu/install.sh
+```
+
+Beide scripts herstarten de service. Bovenaan de webapp zie je daarna bij "GPU-pc online" welke workerversie draait.
+
 **YouTube-download geeft "HTTP Error 403: Forbidden"?** YouTube verandert regelmatig iets en yt-dlp moet dan bijgewerkt worden. Het installatiescript doet dat elke maandag automatisch. Direct bijwerken op de Pi:
 
 ```bash
