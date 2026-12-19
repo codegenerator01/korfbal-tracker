@@ -6,6 +6,7 @@ import time
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -178,3 +179,66 @@ def test_download_meldt_voortgang_aan_de_webapp(tmp_path):
     wacht_op_download(client, None)
     assert gezien == [0.5]
     assert client.get("/api/videos").json()[0]["voortgang"] == 1.0
+
+
+class HaperendeClient:
+    """Laat bepaalde POST-verzoeken mislukken met een netwerkfout, zoals 'Connection reset by peer'."""
+
+    def __init__(self, client, pad_bevat, aantal):
+        self._c, self.pad_bevat, self.aantal, self.gefaald = client, pad_bevat, aantal, 0
+
+    def __getattr__(self, naam):
+        return getattr(self._c, naam)
+
+    def post(self, pad, *a, **kw):
+        if self.pad_bevat in pad and self.gefaald < self.aantal:
+            self.gefaald += 1
+            if "content" in kw and not isinstance(kw["content"], (bytes, str)):
+                next(iter(kw["content"]), None)  # een half verstuurde upload
+            raise httpx.ReadError("[Errno 104] Connection reset by peer")
+        return self._c.post(pad, *a, **kw)
+
+
+def _klaarzetten(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", b"nep-video", "video/mp4")}).json()
+    client.post(f"/api/videos/{v['id']}/analyse", json={})
+    return client, tmp
+
+
+def _worker(client, tmp):
+    w = Worker("http://test", TOKEN, tmp / "gpu", busy_bestand=None, analyse=nep_analyse, client=client,
+               voortgang_interval_s=0)
+    w.slaap = lambda s: None
+    return w
+
+
+def test_voortgang_die_blijft_falen_laat_de_analyse_niet_mislukken(omgeving):
+    client, tmp = _klaarzetten(omgeving)
+    haperend = HaperendeClient(client, "/progress", aantal=1000)
+    _worker(haperend, tmp).ronde()
+    assert haperend.gefaald > 0
+    assert client.get("/api/jobs").json()[0]["status"] == "klaar"
+
+
+def test_resultaat_upload_wordt_opnieuw_geprobeerd(omgeving):
+    client, tmp = _klaarzetten(omgeving)
+    haperend = HaperendeClient(client, "/result", aantal=2)
+    _worker(haperend, tmp).ronde()
+    assert haperend.gefaald == 2
+    j = client.get("/api/jobs").json()[0]
+    assert j["status"] == "klaar" and j["samenvatting"]["beelden_geanalyseerd"] == 10
+
+
+def test_met_herhaling_bij_tijdelijke_serverfout():
+    from korfbal_tracker.worker.worker import met_herhaling
+
+    antwoorden = [httpx.Response(503), httpx.Response(200)]
+    r = met_herhaling(lambda: antwoorden.pop(0), slaap=lambda s: None)
+    assert r.status_code == 200
+
+    def altijd_kapot():
+        raise httpx.ConnectError("weg")
+
+    with pytest.raises(httpx.ConnectError):
+        met_herhaling(altijd_kapot, pogingen=3, slaap=lambda s: None)
