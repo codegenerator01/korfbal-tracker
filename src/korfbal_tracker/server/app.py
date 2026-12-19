@@ -302,7 +302,9 @@ def main() -> None:
     p.add_argument("--poort", type=int, default=8010, help="Standaard 8010 (8000 is al van werkmaat-buddy)")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    uvicorn.run(maak_app(Config.uit_omgeving()), host=args.host, port=args.poort)
+    # Keep-alive ruim langer dan de worker verbindingen vasthoudt (2 s), zodat de Pi nooit een
+    # verbinding sluit die de worker net wil hergebruiken ("Connection reset by peer").
+    uvicorn.run(maak_app(Config.uit_omgeving()), host=args.host, port=args.poort, timeout_keep_alive=75)
 
 
 if __name__ == "__main__":

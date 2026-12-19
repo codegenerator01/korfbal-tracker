@@ -19,7 +19,9 @@ python3 -m venv /opt/korfbal-worker/venv
 # PyTorch met CUDA (zelfde aanpak als buddy-worker: eerst cu128, anders standaard).
 /opt/korfbal-worker/venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 \
   || /opt/korfbal-worker/venv/bin/pip install torch torchvision
+# --force-reinstall --no-deps: zonder dit ziet pip "al geïnstalleerd" en blijft de oude code staan.
 /opt/korfbal-worker/venv/bin/pip install "/opt/korfbal-worker/src[gpu]"
+/opt/korfbal-worker/venv/bin/pip install --force-reinstall --no-deps "/opt/korfbal-worker/src"
 
 if [ ! -f /etc/korfbal-worker.env ]; then
   cp deploy/gpu/korfbal-worker.env.voorbeeld /etc/korfbal-worker.env
@@ -43,5 +45,7 @@ fi
 
 cp deploy/gpu/korfbal-worker.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now korfbal-worker
-echo ">> Klaar. Logs bekijken: journalctl -u korfbal-worker -f"
+systemctl enable korfbal-worker
+systemctl restart korfbal-worker   # ook bij een update: anders draait de oude code door
+echo ">> Klaar. Geïnstalleerde versie: $(/opt/korfbal-worker/venv/bin/python -c 'import korfbal_tracker; print(korfbal_tracker.__version__)')"
+echo ">> Logs bekijken: journalctl -u korfbal-worker -f"
