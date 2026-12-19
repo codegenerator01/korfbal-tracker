@@ -25,6 +25,7 @@ from tqdm import tqdm
 from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
 from .korf import Korf, KorfGeheugen, bal_bij_korf
+from .rugnummer import RugnummerStemmer, rug_uitsnede
 from .teams import ONBEKEND, TeamIndeler, TrackTeamStemmer, romp_uitsnede
 
 TEAM_NAMEN = {0: "A", 1: "B", ONBEKEND: "?"}
@@ -44,6 +45,9 @@ class Instellingen:
     batch_grootte: int = 8
     """Zoveel beelden tegelijk naar de GPU. Hoger = sneller, tot het GPU-geheugen vol is."""
     voorlees_beelden: int = 64
+    nummer_per_seconde: float = 2.0
+    """Hoe vaak per seconde een speler hooguit gelezen wordt (alleen als er een nummer-lezer is)."""
+    max_nummers_per_beeld: int = 6
     korf_per_seconde: float = 2.0
     """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
     """Zoveel beelden pakt een aparte thread alvast uit, zodat de GPU niet op de processor wacht."""
@@ -59,6 +63,7 @@ class Samenvatting:
     tracks_per_team: dict[str, int] = field(default_factory=dict)
     balbezit: dict = field(default_factory=dict)
     korf: dict = field(default_factory=dict)
+    rugnummers: dict = field(default_factory=dict)
     instellingen: dict = field(default_factory=dict)
 
 
@@ -108,6 +113,7 @@ def analyseer(
     inst: Instellingen | None = None,
     voortgang: Voortgang = _geen_voortgang,
     korf_detector=None,
+    nummer_lezer=None,
 ) -> Samenvatting:
     """Analyseert een video. ``korf_detector`` (optioneel) krijgt een lijst beelden en geeft per beeld korven."""
     inst = inst or Instellingen()
@@ -131,6 +137,8 @@ def analyseer(
     csv_pad = uitvoer_map / "detecties.csv"
     bezit = Balbezit(fps=info.fps / inst.stap)
     korf_geheugen = KorfGeheugen(fps=info.fps / inst.stap)
+    nummers = RugnummerStemmer()
+    nummer_interval = max(int(round(info.fps / max(inst.nummer_per_seconde, 0.01))), 1)
     korf_elk = max(int(round(info.fps / inst.stap / max(inst.korf_per_seconde, 0.01))), 1)
     korf_tellers = {"beelden_met_korf": 0, "beelden_bal_bij_korf": 0, "zoekbeurten": 0}
     korf_csv = open(uitvoer_map / "korven.csv", "w", newline="", encoding="utf-8")
@@ -144,7 +152,8 @@ def analyseer(
 
     with open(csv_pad, "w", newline="", encoding="utf-8") as f:
         schrijver = csv.writer(f)
-        schrijver.writerow(["beeld", "tijd_s", "soort", "track_id", "team", "x1", "y1", "x2", "y2", "zekerheid"])
+        schrijver.writerow(["beeld", "tijd_s", "soort", "track_id", "team", "x1", "y1", "x2", "y2", "zekerheid",
+                            "rugnummer"])
 
         schrijver_thread = _VideoSchrijver(video_pad, uit_info, team_kleuren) if inst.schrijf_video else None
         begin = time.monotonic()
@@ -181,9 +190,27 @@ def analyseer(
                             stemmer.stem(int(tid), int(next(voorspeld)))
                     teams = np.array([stemmer.team(int(t)) for t in spelers.tracker_id], dtype=int)
 
-                    for xyxy, tid, team, conf in zip(spelers.xyxy, spelers.tracker_id, teams, spelers.confidence):
+                    if nummer_lezer is not None:
+                        gelezen = 0
+                        # Grootste spelers eerst: die zijn het best leesbaar.
+                        hoogtes = spelers.xyxy[:, 3] - spelers.xyxy[:, 1] if len(spelers) else np.zeros(0)
+                        for k in np.argsort(-hoogtes):
+                            tid = int(spelers.tracker_id[k])
+                            if gelezen >= inst.max_nummers_per_beeld or not nummers.moet_lezen(tid, nr, nummer_interval):
+                                continue
+                            uitsnede = rug_uitsnede(frame, spelers.xyxy[k])
+                            if uitsnede is None:
+                                continue
+                            lezing = nummer_lezer(uitsnede)
+                            nummers.gelezen(tid, nr, lezing[0] if lezing else None)
+                            gelezen += 1
+                    rugnrs = [nummers.nummer(int(t)) for t in spelers.tracker_id]
+
+                    for xyxy, tid, team, conf, rugnr in zip(spelers.xyxy, spelers.tracker_id, teams,
+                                                            spelers.confidence, rugnrs):
                         schrijver.writerow([nr, f"{tijd:.2f}", "speler", int(tid), TEAM_NAMEN[int(team)],
-                                            *(f"{v:.1f}" for v in xyxy), f"{conf:.3f}"])
+                                            *(f"{v:.1f}" for v in xyxy), f"{conf:.3f}",
+                                            "" if rugnr is None else rugnr])
                     status = bezit.update(det.bal.xyxy if len(det.bal) else None, spelers.xyxy,
                                           spelers.tracker_id, teams)
                     bezit_schrijver.writerow([
@@ -206,12 +233,12 @@ def analyseer(
                     if len(det.bal):
                         samenvatting.beelden_met_bal += 1
                         schrijver.writerow([nr, f"{tijd:.2f}", "bal", "", "",
-                                            *(f"{v:.1f}" for v in det.bal.xyxy[0]), f"{det.bal.confidence[0]:.3f}"])
+                                            *(f"{v:.1f}" for v in det.bal.xyxy[0]), f"{det.bal.confidence[0]:.3f}", ""])
                     samenvatting.beelden_geanalyseerd += 1
 
                     if schrijver_thread:
                         schrijver_thread.schrijf(frame, spelers, teams, det.bal, status, bezit.samenvatting()["procent_van_bekend"],
-                                                korven)
+                                                korven, rugnrs)
         finally:
             bezit_csv.close()
             korf_csv.close()
@@ -226,6 +253,24 @@ def analyseer(
         telling[TEAM_NAMEN[team]] += 1
     samenvatting.tracks_per_team = telling
     samenvatting.balbezit = bezit.samenvatting()
+    if nummer_lezer is not None:
+        overzicht = nummers.overzicht()
+        team_per_track = stemmer.alle()
+        with open(uitvoer_map / "rugnummers.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["track_id", "team", "rugnummer", "meest_gelezen", "stemmen", "lezingen"])
+            for r in overzicht:
+                w.writerow([r["track_id"], TEAM_NAMEN[team_per_track.get(r["track_id"], ONBEKEND)],
+                            "" if r["nummer"] is None else r["nummer"], r["meest_gelezen"], r["stemmen"], r["lezingen"]])
+        per_team: dict[str, set] = {"A": set(), "B": set(), "?": set()}
+        for r in overzicht:
+            if r["nummer"] is not None:
+                per_team[TEAM_NAMEN[team_per_track.get(r["track_id"], ONBEKEND)]].add(r["nummer"])
+        samenvatting.rugnummers = {
+            "tracks_met_nummer": sum(r["nummer"] is not None for r in overzicht),
+            "tracks_gelezen": len(overzicht),
+            "nummers_per_team": {t: sorted(n) for t, n in per_team.items()},
+        }
     if korf_detector is not None:
         n = max(samenvatting.beelden_geanalyseerd, 1)
         samenvatting.korf = {
@@ -274,10 +319,11 @@ class _VideoSchrijver:
                 pass
 
     def schrijf(self, frame, spelers, teams, bal, status: BalStatus | None = None, bezit: dict | None = None,
-                korven: list[Korf] | None = None) -> None:
+                korven: list[Korf] | None = None, rugnummers: list | None = None) -> None:
         if self._fout:
             raise self._fout
-        self._rij.put((frame, spelers, teams, bal, status, bezit, korven or []))
+        self._rij.put((frame, spelers, teams, bal, status, bezit, korven or [],
+                       rugnummers if rugnummers is not None else [None] * len(spelers)))
 
     def sluit(self) -> None:
         self._rij.put(None)
@@ -286,7 +332,7 @@ class _VideoSchrijver:
             raise self._fout
 
 
-def _teken(frame, spelers, teams, bal, status, bezit, korven, team_kleuren, kader, label, bal_teken):
+def _teken(frame, spelers, teams, bal, status, bezit, korven, rugnummers, team_kleuren, kader, label, bal_teken):
     beeld = frame.copy()
     for k in korven:
         x1, y1, x2, y2 = (int(v) for v in k.xyxy)
@@ -298,7 +344,9 @@ def _teken(frame, spelers, teams, bal, status, bezit, korven, team_kleuren, kade
             continue
         kader.color = kleur
         label.color = kleur
-        teksten = [f"#{int(t)} {TEAM_NAMEN[team_nr]}" for t in deel.tracker_id]
+        nummers_deel = [n for n, t in zip(rugnummers, teams) if t == team_nr]
+        teksten = [f"#{int(t)} {TEAM_NAMEN[team_nr]}" + (f" nr {n}" if n is not None else "")
+                   for t, n in zip(deel.tracker_id, nummers_deel)]
         beeld = kader.annotate(beeld, deel)
         beeld = label.annotate(beeld, deel, labels=teksten)
     if len(bal):

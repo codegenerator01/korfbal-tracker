@@ -139,3 +139,25 @@ def test_pijplijn_met_korf(tmp_path):
     assert s.korf["procent_beelden_met_korf"] == 100.0
     assert s.korf["beelden_bal_bij_korf"] > 0  # de bal start bij de korf
     assert (tmp_path / "uit" / "korven.csv").read_text().count("\n") == N + 1
+
+
+def test_pijplijn_met_rugnummers(tmp_path, monkeypatch):
+    import korfbal_tracker.rugnummer as rugnummer
+
+    monkeypatch.setattr(rugnummer, "MIN_HOOGTE_PX", 30)  # nep-spelers zijn maar 60 px hoog
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+
+    def lezer(uitsnede):
+        rood = uitsnede[..., 2].mean() > uitsnede[..., 0].mean()
+        return (7, 0.9) if rood else (12, 0.9)
+
+    s = analyseer(video, tmp_path / "uit", NepDetector(), Instellingen(team_leer_beelden=10), nummer_lezer=lezer)
+    r = s.rugnummers
+    assert r["tracks_gelezen"] == 4 and r["tracks_met_nummer"] == 4
+    alle = sorted(r["nummers_per_team"]["A"] + r["nummers_per_team"]["B"])
+    assert alle == [7, 12]
+    rijen = list(csv.DictReader(open(tmp_path / "uit" / "rugnummers.csv")))
+    assert {int(x["rugnummer"]) for x in rijen} == {7, 12}
+    spelers = [x for x in csv.DictReader(open(tmp_path / "uit" / "detecties.csv")) if x["soort"] == "speler"]
+    assert spelers[-1]["rugnummer"] in {"7", "12"}
