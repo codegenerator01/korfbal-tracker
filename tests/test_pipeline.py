@@ -159,5 +159,11 @@ def test_pijplijn_met_rugnummers(tmp_path, monkeypatch):
     assert alle == [7, 12]
     rijen = list(csv.DictReader(open(tmp_path / "uit" / "rugnummers.csv")))
     assert {int(x["rugnummer"]) for x in rijen} == {7, 12}
+    # Beide rode spelers lezen we als 7, tegelijk in beeld: dat kan niet, dus maar één houdt het nummer.
+    assert r["spelers_met_nummer"] == 2 and r["spelers"] == 4
+    assert r["procent_detecties_met_nummer"] == 50.0
     spelers = [x for x in csv.DictReader(open(tmp_path / "uit" / "detecties.csv")) if x["soort"] == "speler"]
-    assert spelers[-1]["rugnummer"] in {"7", "12"}
+    assert {x["rugnummer"] for x in spelers} == {"7", "12", ""}
+    assert all(x["speler"] for x in spelers)
+    assert (tmp_path / "uit" / "spelers.csv").read_text().count("\n") == 5
+    assert "bezitter_rugnummer" in (tmp_path / "uit" / "balbezit.csv").read_text().splitlines()[0]

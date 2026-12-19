@@ -17,7 +17,7 @@ nummer kun je later in de webapp corrigeren.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -84,30 +84,34 @@ class RugnummerLezer:
 class _Stemmen:
     teller: Counter
     laatst_gelezen: int = -(10**9)
+    geschiedenis: list = field(default_factory=list)  # (beeld, nummer) per geslaagde lezing
 
 
 class RugnummerStemmer:
     """Verzamelt lezingen per track en bepaalt het nummer."""
 
-    def __init__(self, min_stemmen: int = 3, min_aandeel: float = 0.6, genoeg_stemmen: int = 8) -> None:
+    def __init__(self, min_stemmen: int = 3, min_aandeel: float = 0.6, genoeg_stemmen: int = 8,
+                 zeker_factor: int = 5) -> None:
         self.min_stemmen = min_stemmen
         self.min_aandeel = min_aandeel
         self.genoeg_stemmen = genoeg_stemmen
+        self.zeker_factor = zeker_factor
         self._tracks: dict[int, _Stemmen] = defaultdict(lambda: _Stemmen(Counter()))
 
     def moet_lezen(self, track_id: int, beeld: int, interval: int) -> bool:
         s = self._tracks[track_id]
-        if beeld - s.laatst_gelezen < interval:
-            return False
         if self.nummer(track_id) is not None and s.teller.most_common(1)[0][1] >= self.genoeg_stemmen:
-            return False  # al zeker genoeg: tijd besparen
-        return True
+            # Al zeker: minder vaak lezen om tijd te sparen, maar niet stoppen, zodat het
+            # spelersgeheugen nog ziet als de tracker halverwege van speler wisselt.
+            interval *= self.zeker_factor
+        return beeld - s.laatst_gelezen >= interval
 
     def gelezen(self, track_id: int, beeld: int, nummer: int | None) -> None:
         s = self._tracks[track_id]
         s.laatst_gelezen = beeld
         if nummer is not None:
             s.teller[nummer] += 1
+            s.geschiedenis.append((beeld, nummer))
 
     def nummer(self, track_id: int) -> int | None:
         s = self._tracks.get(track_id)
@@ -117,6 +121,10 @@ class RugnummerStemmer:
         if stemmen >= self.min_stemmen and stemmen / sum(s.teller.values()) >= self.min_aandeel:
             return nummer
         return None
+
+    def lezingen(self) -> dict[int, list[tuple[int, int]]]:
+        """Alle geslaagde lezingen per track, op volgorde van beeld (voor het spelersgeheugen)."""
+        return {tid: list(s.geschiedenis) for tid, s in self._tracks.items() if s.geschiedenis}
 
     def overzicht(self) -> list[dict]:
         rijen = []
