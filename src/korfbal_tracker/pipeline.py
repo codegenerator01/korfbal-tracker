@@ -134,6 +134,7 @@ def analyseer(
     start, eind = _beeld_bereik(info, inst)
 
     tijden = Tijden()
+    korf_aan = korf_detector is not None or getattr(detector, "kent_korf", False)
     with tijden.meet("teams_leren"):
         indeler = leer_teams(video, detector, inst, voortgang)
     team_kleuren = [sv.Color(r=r, g=g, b=b) for (b, g, r) in indeler.team_kleuren_bgr()]
@@ -238,7 +239,7 @@ def analyseer(
                     ])
                     if j in korf_vondsten:
                         korf_geheugen.gezien(korf_vondsten[j])
-                    korven = korf_geheugen.tik() if korf_detector is not None else []
+                    korven = korf_geheugen.tik() if korf_aan else []
                     bij_korf = bal_bij_korf(status.positie if status.zichtbaar else None, korven)
                     if korven:
                         korf_tellers["beelden_met_korf"] += 1
@@ -296,7 +297,7 @@ def analyseer(
         with tijden.meet("spelersgeheugen"):
             samenvatting.rugnummers.update(_spelersgeheugen(csv_pad, uitvoer_map, nummers, team_per_track,
                                                             info.fps / inst.stap))
-    if korf_detector is not None:
+    if korf_aan:
         n = max(samenvatting.beelden_geanalyseerd, 1)
         samenvatting.korf = {
             "procent_beelden_met_korf": round(100 * korf_tellers["beelden_met_korf"] / n, 1),
@@ -390,6 +391,12 @@ class _GpuVoorloper:
                                 korf_vondsten[j] = korven
                 with t.meet("gpu_thread_detectie"):
                     detecties = detecteer_batch(self._detector, groep)
+                if self._korf is None:
+                    # Eigen getraind model: de korf komt uit dezelfde detectie, bij elk beeld.
+                    for j, det in enumerate(detecties):
+                        if det.korven is not None:
+                            korf_vondsten[j] = [Korf(tuple(float(v) for v in xyxy), float(c))
+                                                for xyxy, c in zip(det.korven.xyxy, det.korven.confidence)]
                 i += len(groep)
                 with t.meet("gpu_thread_wacht_op_processor"):
                     self._zet((groep, detecties, korf_vondsten))

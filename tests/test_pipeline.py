@@ -218,3 +218,19 @@ def test_gpu_voorloper_geeft_fouten_door(tmp_path):
     with pytest.raises(ValueError, match="GPU stuk"):
         list(gpu)
     gpu.stop()
+
+
+def test_korf_uit_eigen_model(tmp_path):
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+
+    class MetKorf(NepDetector):
+        kent_korf = True
+
+        def __call__(self, frame):
+            d = super().__call__(frame)
+            d.korven = sv.Detections(xyxy=np.array([[150.0, 20, 170, 40]]), confidence=np.array([0.9]))
+            return d
+
+    s = analyseer(video, tmp_path / "uit", MetKorf(), Instellingen(team_leer_beelden=10))
+    assert s.korf["procent_beelden_met_korf"] == 100.0 and s.korf["beelden_bal_bij_korf"] > 0

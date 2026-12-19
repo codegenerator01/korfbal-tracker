@@ -46,6 +46,18 @@ CREATE TABLE IF NOT EXISTS selectie (  -- welk rugnummer bij welke speler hoort,
     naam TEXT NOT NULL,
     PRIMARY KEY (ploeg_id, nummer)
 );
+CREATE TABLE IF NOT EXISTS annotaties (  -- beelden om te labelen voor een eigen model
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id INTEGER NOT NULL,
+    beeld INTEGER NOT NULL,
+    bestand TEXT NOT NULL,
+    breedte INTEGER NOT NULL,
+    hoogte INTEGER NOT NULL,
+    kaders TEXT NOT NULL DEFAULT '[]',  -- JSON: [{klasse, x1, y1, x2, y2}]
+    status TEXT NOT NULL DEFAULT 'nieuw',  -- nieuw | klaar | overgeslagen
+    aangemaakt REAL NOT NULL,
+    UNIQUE (video_id, beeld)
+);
 CREATE TABLE IF NOT EXISTS status (
     sleutel TEXT PRIMARY KEY,
     waarde TEXT
@@ -196,6 +208,27 @@ class Database:
     def verwijder_speler(self, ploeg_id: int, nummer: int) -> None:
         self._q("DELETE FROM selectie WHERE ploeg_id=? AND nummer=?", (ploeg_id, nummer))
 
+    # Annotaties
+    def nieuwe_annotatie(self, video_id: int, beeld: int, bestand: str, breedte: int, hoogte: int,
+                         kaders: list) -> int | None:
+        bestaat = self._q("SELECT id FROM annotaties WHERE video_id=? AND beeld=?", (video_id, beeld))
+        if bestaat:
+            return None
+        return self._insert(
+            "INSERT INTO annotaties (video_id, beeld, bestand, breedte, hoogte, kaders, aangemaakt) VALUES (?,?,?,?,?,?,?)",
+            (video_id, beeld, bestand, breedte, hoogte, json.dumps(kaders), time.time()))
+
+    def annotaties(self, status: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM annotaties" + (" WHERE status=?" if status else "") + " ORDER BY id"
+        return [_annotatie(r) for r in self._q(sql, (status,) if status else ())]
+
+    def annotatie(self, annotatie_id: int) -> dict | None:
+        r = self._q("SELECT * FROM annotaties WHERE id=?", (annotatie_id,))
+        return _annotatie(r[0]) if r else None
+
+    def zet_annotatie(self, annotatie_id: int, kaders: list, status: str) -> None:
+        self._q("UPDATE annotaties SET kaders=?, status=? WHERE id=?", (json.dumps(kaders), status, annotatie_id))
+
     def zet(self, sleutel: str, waarde: str) -> None:
         self._q("INSERT INTO status (sleutel, waarde) VALUES (?, ?) ON CONFLICT(sleutel) DO UPDATE SET waarde=excluded.waarde",
                 (sleutel, waarde))
@@ -203,6 +236,12 @@ class Database:
     def lees(self, sleutel: str) -> str | None:
         r = self._q("SELECT waarde FROM status WHERE sleutel=?", (sleutel,))
         return r[0]["waarde"] if r else None
+
+
+def _annotatie(r: dict) -> dict:
+    r = dict(r)
+    r["kaders"] = json.loads(r["kaders"] or "[]")
+    return r
 
 
 def _job(r: dict) -> dict:

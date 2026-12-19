@@ -16,8 +16,10 @@ import supervision as sv
 
 log = logging.getLogger("korfbal.detect")
 
-PERSOON = "person"
-BAL = "sports ball"
+# Namen in het standaard COCO-model en in ons eigen getrainde model.
+SPELER_NAMEN = ("person", "speler")
+BAL_NAMEN = ("sports ball", "bal")
+KORF_NAMEN = ("korf",)
 
 MODELLEN = ("nano", "small", "medium", "large")
 
@@ -41,13 +43,17 @@ def detecteer_batch(detector: Detector, frames: list[np.ndarray]) -> list["Frame
 class FrameDetecties:
     spelers: sv.Detections
     bal: sv.Detections
+    korven: sv.Detections | None = None
+    """Alleen bij een eigen getraind model dat de korf kent; anders None."""
 
 
-def _filter_op_naam(detecties: sv.Detections, naam: str) -> sv.Detections:
+def _filter_op_naam(detecties: sv.Detections, namen_ok) -> sv.Detections:
     namen = detecties.data.get("class_name")
     if namen is None or len(detecties) == 0:
         return detecties[np.zeros(len(detecties), dtype=bool)]
-    return detecties[np.asarray(namen) == naam]
+    if isinstance(namen_ok, str):
+        namen_ok = (namen_ok,)
+    return detecties[np.isin(np.asarray(namen), namen_ok)]
 
 
 class RFDETRDetector:
@@ -81,6 +87,11 @@ class RFDETRDetector:
         self.drempel_bal = drempel_bal
         self.fp16 = fp16
         self.gpu_voorbewerking = True
+        self.drempel_korf = 0.4
+        namen = getattr(self.model, "class_names", None) or []
+        if isinstance(namen, dict):
+            namen = list(namen.values())
+        self.kent_korf = any(n in KORF_NAMEN for n in namen)
 
     def _precisie(self):
         """Rekent op de GPU in half precision (FP16): ongeveer twee keer zo snel, nauwelijks minder nauwkeurig."""
@@ -136,12 +147,18 @@ class RFDETRDetector:
         return self.batch([frame])[0]
 
     def _splits(self, alles: sv.Detections) -> FrameDetecties:
-        spelers = _filter_op_naam(alles, PERSOON)
+        spelers = _filter_op_naam(alles, SPELER_NAMEN)
         spelers = spelers[spelers.confidence >= self.drempel_speler]
 
-        ballen = _filter_op_naam(alles, BAL)
+        ballen = _filter_op_naam(alles, BAL_NAMEN)
         ballen = ballen[ballen.confidence >= self.drempel_bal]
         if len(ballen) > 1:
             # Er is maar één bal: houd de zekerste detectie.
             ballen = ballen[[int(np.argmax(ballen.confidence))]]
-        return FrameDetecties(spelers=spelers, bal=ballen)
+        korven = None
+        if getattr(self, "kent_korf", False):
+            korven = _filter_op_naam(alles, KORF_NAMEN)
+            korven = korven[korven.confidence >= self.drempel_korf]
+            if len(korven) > 2:  # hooguit twee korven op een veld
+                korven = korven[np.argsort(-korven.confidence)[:2]]
+        return FrameDetecties(spelers=spelers, bal=ballen, korven=korven)

@@ -20,7 +20,7 @@ python3 -m venv /opt/korfbal-worker/venv
 /opt/korfbal-worker/venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 \
   || /opt/korfbal-worker/venv/bin/pip install torch torchvision
 # --force-reinstall --no-deps: zonder dit ziet pip "al geïnstalleerd" en blijft de oude code staan.
-/opt/korfbal-worker/venv/bin/pip install "/opt/korfbal-worker/src[gpu]"
+/opt/korfbal-worker/venv/bin/pip install "/opt/korfbal-worker/src[gpu,train]"
 # EasyOCR en rfdetr kunnen het gewone opencv-python meetrekken; dat botst met de headless-versie.
 /opt/korfbal-worker/venv/bin/pip uninstall -y opencv-python || true
 /opt/korfbal-worker/venv/bin/pip install --force-reinstall --no-deps opencv-python-headless
