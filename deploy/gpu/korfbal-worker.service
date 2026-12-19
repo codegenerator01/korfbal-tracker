@@ -1,0 +1,17 @@
+[Unit]
+Description=Korfbal tracker GPU-worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=korfbal-worker
+SupplementaryGroups=video render
+EnvironmentFile=/etc/korfbal-worker.env
+ExecStart=/opt/korfbal-worker/venv/bin/korfbal-worker
+Restart=always
+RestartSec=5
+# Modelgewichten worden in de home-map van de gebruiker bewaard.
+Environment=HOME=/var/lib/korfbal-worker
+
+[Install]
+WantedBy=multi-user.target

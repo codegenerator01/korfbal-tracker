@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Korfbal tracker</title>
+<style>
+  :root { --bg:#f6f7f4; --kaart:#fff; --tekst:#1d2421; --stil:#66706b; --lijn:#dfe3df; --accent:#1f7a4d; --fout:#b3261e; --waarschuw:#a15c00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141816; --kaart:#1c211e; --tekst:#e7ece9; --stil:#9aa59f; --lijn:#2d3430; --accent:#4cc08a; --fout:#ff8a80; --waarschuw:#f0b35a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--tekst); }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 24px; border-bottom:1px solid var(--lijn); flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  main { max-width:1100px; margin:0 auto; padding:24px; display:grid; gap:24px; }
+  .kaart { background:var(--kaart); border:1px solid var(--lijn); border-radius:10px; padding:16px 20px; }
+  .status { display:flex; gap:20px; color:var(--stil); font-size:14px; flex-wrap:wrap; }
+  .stip { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:var(--stil); }
+  .stip.aan { background:var(--accent); }
+  form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input, select, button { font:inherit; padding:7px 10px; border-radius:7px; border:1px solid var(--lijn); background:var(--kaart); color:var(--tekst); }
+  input[type=url] { flex:1; min-width:260px; }
+  input.kort { width:80px; }
+  button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  button.licht { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--lijn); vertical-align:top; }
+  th { font-weight:600; color:var(--stil); font-size:13px; }
+  .stil { color:var(--stil); font-size:13px; }
+  .fout { color:var(--fout); }
+  .balk { height:6px; background:var(--lijn); border-radius:3px; overflow:hidden; margin-top:6px; width:200px; }
+  .balk > div { height:100%; background:var(--accent); }
+  .resultaat { display:grid; gap:12px; margin-top:8px; }
+  video { width:100%; max-width:720px; border-radius:8px; background:#000; }
+  .cijfers { display:flex; gap:24px; flex-wrap:wrap; }
+  .cijfer b { display:block; font-size:20px; }
+  .analyse-form { margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Korfbal tracker</h1>
+  <div class="status" id="status">Laden…</div>
+</header>
+<main>
+  <section class="kaart">
+    <h2>Video toevoegen</h2>
+    <form id="yt-form">
+      <input type="url" id="yt-url" placeholder="YouTube-link van een wedstrijd" required>
+      <button type="submit">Downloaden</button>
+    </form>
+    <p class="stil">Of upload een bestand vanaf je computer:</p>
+    <form id="upload-form">
+      <input type="file" id="upload-bestand" accept="video/*" required>
+      <button type="submit">Uploaden</button>
+      <span class="stil" id="upload-voortgang"></span>
+    </form>
+    <p class="stil">Alleen video's die je mag downloaden, zoals opnames van je eigen club.</p>
+  </section>
+
+  <section class="kaart">
+    <h2>Video's</h2>
+    <table><thead><tr><th>Titel</th><th>Status</th><th></th></tr></thead><tbody id="videos"></tbody></table>
+  </section>
+
+  <section class="kaart">
+    <h2>Analyses</h2>
+    <div id="jobs"></div>
+  </section>
+</main>
+
+<template id="analyse-template">
+  <form class="analyse-form">
+    <label class="stil">Van <input class="kort" name="start" placeholder="0:00"></label>
+    <label class="stil">tot <input class="kort" name="eind" placeholder="einde"></label>
+    <label class="stil">Model <select name="model"><option>nano</option><option>small</option><option selected>medium</option><option>large</option></select></label>
+    <button type="submit">Start analyse</button>
+  </form>
+</template>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs = {}, ...kinderen) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kinderen) if (k != null) e.append(k);
+  return e;
+};
+const tijd = (s) => {
+  if (!s) return null;
+  return s.split(":").reduce((tot, d) => tot * 60 + Number(d), 0);
+};
+const geleden = (t) => {
+  if (!t) return "nooit";
+  const s = Math.round(Date.now() / 1000 - t);
+  if (s < 60) return `${s} s geleden`;
+  if (s < 3600) return `${Math.round(s / 60)} min geleden`;
+  return new Date(t * 1000).toLocaleString("nl-NL");
+};
+async function api(pad, opties = {}) {
+  const r = await fetch(pad, opties);
+  if (!r.ok) {
+    let tekst = r.statusText;
+    try { tekst = (await r.json()).detail || tekst; } catch {}
+    throw new Error(tekst);
+  }
+  return r.json();
+}
+
+const openForms = new Set();
+const openResultaten = new Set();
+let videoTitels = {};
+let laatsteJobs = "";
+let laatsteVideos = "";
+
+async function verversStatus() {
+  const s = await api("/api/status");
+  const w = s.worker;
+  const wekken = s.wekken_ingesteld ? "" : " (wekken niet ingesteld)";
+  $("#status").replaceChildren(
+    el("span", {}, el("span", { class: "stip" + (w.online ? " aan" : "") }),
+      w.online ? `GPU-pc online${w.gpu ? " · " + w.gpu : ""}` : `GPU-pc slaapt · laatst ${geleden(w.laatst_gezien)}${wekken}`),
+    el("span", {}, `${s.wachtend} in wachtrij`),
+    el("span", {}, `${s.vrije_ruimte_gb} GB vrij`),
+  );
+}
+
+async function verversVideos() {
+  const videos = await api("/api/videos");
+  videoTitels = Object.fromEntries(videos.map((v) => [v.id, v.titel]));
+  // Niet opnieuw opbouwen als niets veranderd is, anders verdwijnt wat je in een formulier typt.
+  const handtekening = JSON.stringify([videos.map((v) => [v.id, v.status, v.titel]), [...openForms]]);
+  if (handtekening === laatsteVideos) return;
+  laatsteVideos = handtekening;
+  const rijen = videos.map((v) => {
+    const statusTekst = v.status === "fout" ? el("span", { class: "fout" }, "Fout: " + (v.fout || "")) :
+      v.status === "downloaden" ? "Bezig met downloaden…" : "Klaar";
+    const knop = el("button", { class: "licht", onclick: () => { openForms.has(v.id) ? openForms.delete(v.id) : openForms.add(v.id); verversVideos(); } }, "Analyseren");
+    if (v.status !== "klaar") knop.disabled = true;
+    const cel = el("td", {}, el("div", {}, v.titel), v.bron && v.bron !== "upload" ? el("div", { class: "stil" }, v.bron) : null);
+    if (openForms.has(v.id)) cel.append(analyseForm(v.id));
+    return el("tr", {}, cel, el("td", {}, statusTekst), el("td", {}, knop));
+  });
+  $("#videos").replaceChildren(...(rijen.length ? rijen : [el("tr", {}, el("td", { colspan: 3, class: "stil" }, "Nog geen video's."))]));
+}
+
+function analyseForm(videoId) {
+  const form = $("#analyse-template").content.firstElementChild.cloneNode(true);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const d = new FormData(form);
+    try {
+      await api(`/api/videos/${videoId}/analyse`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start: tijd(d.get("start")) || 0, eind: tijd(d.get("eind")), model: d.get("model") }),
+      });
+      openForms.delete(videoId);
+      verversAlles();
+    } catch (err) { alert("Starten mislukt: " + err.message); }
+  });
+  return form;
+}
+
+function resultaatBlok(j) {
+  const s = j.samenvatting || {};
+  const teams = s.tracks_per_team || {};
+  const balPct = s.beelden_geanalyseerd ? Math.round(100 * s.beelden_met_bal / s.beelden_geanalyseerd) : 0;
+  return el("div", { class: "resultaat" },
+    el("div", { class: "cijfers" },
+      el("div", { class: "cijfer" }, el("b", {}, String(s.beelden_geanalyseerd ?? "-")), "beelden"),
+      el("div", { class: "cijfer" }, el("b", {}, `${balPct}%`), "bal gezien"),
+      el("div", { class: "cijfer" }, el("b", {}, `${teams.A ?? 0} / ${teams.B ?? 0}`), "tracks team A / B"),
+      el("div", { class: "cijfer" }, el("b", {}, String(teams["?"] ?? 0)), "zonder team"),
+    ),
+    el("video", { src: `/resultaten/${j.id}/analyse.mp4`, controls: "", preload: "metadata" }),
+    el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
+      el("a", { href: `/resultaten/${j.id}/samenvatting.json`, target: "_blank" }, "samenvatting.json")),
+  );
+}
+
+async function verversJobs() {
+  const jobs = await api("/api/jobs");
+  const blokken = jobs.map((j) => {
+    const naam = videoTitels[j.video_id] || `video ${j.video_id}`;
+    const inst = j.instellingen || {};
+    const deel = inst.eind ? ` · ${Math.round(inst.start / 60)}–${Math.round(inst.eind / 60)} min` : "";
+    let midden;
+    if (j.status === "wachtrij") midden = el("div", { class: "stil" }, "In de wachtrij: de GPU-pc wordt gewekt.");
+    else if (j.status === "bezig") midden = el("div", {}, el("div", { class: "stil" }, `${j.stap || "bezig"} · ${Math.round(j.voortgang * 100)}%`),
+      el("div", { class: "balk" }, el("div", { style: `width:${Math.round(j.voortgang * 100)}%` })));
+    else if (j.status === "fout") midden = el("div", { class: "fout" }, "Mislukt: " + (j.fout || "onbekende fout"));
+    else {
+      const open = openResultaten.has(j.id);
+      midden = el("div", {}, el("button", { class: "licht", onclick: () => { open ? openResultaten.delete(j.id) : openResultaten.add(j.id); verversJobs(); } }, open ? "Verberg resultaat" : "Bekijk resultaat"),
+        open ? resultaatBlok(j) : null);
+    }
+    return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
+      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${deel}`)), midden);
+  });
+  // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
+  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap]), [...openResultaten], videoTitels]);
+  if (handtekening === laatsteJobs) return;
+  laatsteJobs = handtekening;
+  $("#jobs").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen analyses.")]));
+}
+
+async function verversAlles() {
+  try { await verversStatus(); await verversVideos(); await verversJobs(); }
+  catch (e) { $("#status").textContent = "Pi niet bereikbaar: " + e.message; }
+}
+
+$("#yt-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/videos/youtube", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: $("#yt-url").value }) });
+    $("#yt-url").value = "";
+    verversAlles();
+  } catch (err) { alert("Downloaden mislukt: " + err.message); }
+});
+
+$("#upload-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const bestand = $("#upload-bestand").files[0];
+  if (!bestand) return;
+  const data = new FormData();
+  data.append("bestand", bestand);
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/videos/upload");
+  xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) $("#upload-voortgang").textContent = `${Math.round(100 * ev.loaded / ev.total)}%`; };
+  xhr.onload = () => { $("#upload-voortgang").textContent = xhr.status < 300 ? "Klaar" : "Mislukt"; $("#upload-bestand").value = ""; verversAlles(); };
+  xhr.onerror = () => { $("#upload-voortgang").textContent = "Mislukt"; };
+  xhr.send(data);
+});
+
+verversAlles();
+setInterval(verversAlles, 3000);
+</script>
+</body>
+</html>

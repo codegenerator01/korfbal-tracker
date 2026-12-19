@@ -1,0 +1,168 @@
+"""SQLite-database op de Pi: video's en analyse-taken (de wachtrij)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS videos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    titel TEXT NOT NULL,
+    bron TEXT,                 -- YouTube-link of 'upload'
+    bestand TEXT,              -- pad relatief aan de videomap; leeg zolang het downloaden loopt
+    status TEXT NOT NULL,      -- downloaden | klaar | fout
+    fout TEXT,
+    aangemaakt REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id INTEGER NOT NULL REFERENCES videos(id),
+    status TEXT NOT NULL,      -- wachtrij | bezig | klaar | fout
+    instellingen TEXT NOT NULL,-- JSON
+    voortgang REAL NOT NULL DEFAULT 0,
+    stap TEXT,
+    fout TEXT,
+    samenvatting TEXT,         -- JSON van de worker
+    aangemaakt REAL NOT NULL,
+    gestart REAL,
+    laatst_gezien REAL,
+    pogingen INTEGER NOT NULL DEFAULT 0,
+    klaar REAL
+);
+CREATE TABLE IF NOT EXISTS status (
+    sleutel TEXT PRIMARY KEY,
+    waarde TEXT
+);
+"""
+
+
+class Database:
+    def __init__(self, pad: Path | str) -> None:
+        self._con = sqlite3.connect(str(pad), check_same_thread=False)
+        self._con.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._con.executescript(SCHEMA)
+            self._con.commit()
+
+    def _q(self, sql: str, args: tuple = ()) -> list[dict]:
+        with self._lock:
+            cur = self._con.execute(sql, args)
+            self._con.commit()
+            return [dict(r) for r in cur.fetchall()]
+
+    def _insert(self, sql: str, args: tuple) -> int:
+        with self._lock:
+            cur = self._con.execute(sql, args)
+            self._con.commit()
+            return int(cur.lastrowid)
+
+    # Video's
+    def nieuwe_video(self, titel: str, bron: str, bestand: str | None, status: str) -> int:
+        return self._insert(
+            "INSERT INTO videos (titel, bron, bestand, status, aangemaakt) VALUES (?,?,?,?,?)",
+            (titel, bron, bestand, status, time.time()),
+        )
+
+    def update_video(self, video_id: int, **velden) -> None:
+        sets = ", ".join(f"{k}=?" for k in velden)
+        self._q(f"UPDATE videos SET {sets} WHERE id=?", (*velden.values(), video_id))
+
+    def video(self, video_id: int) -> dict | None:
+        r = self._q("SELECT * FROM videos WHERE id=?", (video_id,))
+        return r[0] if r else None
+
+    def videos(self) -> list[dict]:
+        return self._q("SELECT * FROM videos ORDER BY id DESC")
+
+    # Taken
+    def nieuwe_job(self, video_id: int, instellingen: dict) -> int:
+        return self._insert(
+            "INSERT INTO jobs (video_id, status, instellingen, aangemaakt) VALUES (?, 'wachtrij', ?, ?)",
+            (video_id, json.dumps(instellingen), time.time()),
+        )
+
+    def job(self, job_id: int) -> dict | None:
+        r = self._q("SELECT * FROM jobs WHERE id=?", (job_id,))
+        return _job(r[0]) if r else None
+
+    def jobs(self) -> list[dict]:
+        return [_job(r) for r in self._q("SELECT * FROM jobs ORDER BY id DESC")]
+
+    def aantal_wachtend(self) -> int:
+        return self._q("SELECT COUNT(*) AS n FROM jobs WHERE status='wachtrij'")[0]["n"]
+
+    def claim_job(self) -> dict | None:
+        """Geeft de oudste wachtende taak aan de worker en zet hem op 'bezig' (atomair)."""
+        with self._lock:
+            cur = self._con.execute("SELECT id FROM jobs WHERE status='wachtrij' ORDER BY id LIMIT 1")
+            rij = cur.fetchone()
+            if rij is None:
+                return None
+            nu = time.time()
+            self._con.execute(
+                "UPDATE jobs SET status='bezig', gestart=?, laatst_gezien=?, voortgang=0, stap='gestart', fout=NULL, "
+                "pogingen=pogingen+1 WHERE id=?",
+                (nu, nu, rij["id"]),
+            )
+            self._con.commit()
+        return self.job(rij["id"])
+
+    def voortgang(self, job_id: int, voortgang: float, stap: str) -> bool:
+        r = self._q("SELECT status FROM jobs WHERE id=?", (job_id,))
+        if not r or r[0]["status"] != "bezig":
+            return False
+        self._q(
+            "UPDATE jobs SET voortgang=?, stap=?, laatst_gezien=? WHERE id=?",
+            (max(0.0, min(1.0, voortgang)), stap, time.time(), job_id),
+        )
+        return True
+
+    def job_klaar(self, job_id: int, samenvatting: dict) -> None:
+        self._q(
+            "UPDATE jobs SET status='klaar', voortgang=1, stap='klaar', samenvatting=?, klaar=? WHERE id=?",
+            (json.dumps(samenvatting), time.time(), job_id),
+        )
+
+    def job_fout(self, job_id: int, fout: str) -> None:
+        self._q("UPDATE jobs SET status='fout', fout=?, klaar=? WHERE id=?", (fout[:2000], time.time(), job_id))
+
+    def herstel_verlopen(self, na_s: float, max_pogingen: int) -> int:
+        """Zet taken terug in de wachtrij als de worker te lang niets van zich liet horen (bijv. stroom eraf).
+
+        Na ``max_pogingen`` keer geeft de Pi het op en zet de taak op 'fout'.
+        """
+        grens = time.time() - na_s
+        with self._lock:
+            cur = self._con.execute(
+                "UPDATE jobs SET status='fout', fout='Worker reageerde niet meer', klaar=? "
+                "WHERE status='bezig' AND laatst_gezien < ? AND pogingen >= ?",
+                (time.time(), grens, max_pogingen),
+            )
+            n = cur.rowcount
+            cur = self._con.execute(
+                "UPDATE jobs SET status='wachtrij', stap='opnieuw in wachtrij' WHERE status='bezig' AND laatst_gezien < ?",
+                (grens,),
+            )
+            self._con.commit()
+            return n + cur.rowcount
+
+    # Vrije status (o.a. wanneer de worker voor het laatst iets liet horen)
+    def zet(self, sleutel: str, waarde: str) -> None:
+        self._q("INSERT INTO status (sleutel, waarde) VALUES (?, ?) ON CONFLICT(sleutel) DO UPDATE SET waarde=excluded.waarde",
+                (sleutel, waarde))
+
+    def lees(self, sleutel: str) -> str | None:
+        r = self._q("SELECT waarde FROM status WHERE sleutel=?", (sleutel,))
+        return r[0]["waarde"] if r else None
+
+
+def _job(r: dict) -> dict:
+    r = dict(r)
+    r["instellingen"] = json.loads(r["instellingen"]) if r.get("instellingen") else {}
+    r["samenvatting"] = json.loads(r["samenvatting"]) if r.get("samenvatting") else None
+    return r

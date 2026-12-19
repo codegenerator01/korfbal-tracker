@@ -1,0 +1,15 @@
+[Unit]
+Description=Korfbal tracker (webapp en wachtrij)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/korfbal-tracker
+EnvironmentFile=/etc/korfbal.env
+ExecStart=/home/pi/korfbal-tracker/.venv/bin/korfbal-server --poort 8010
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
