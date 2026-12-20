@@ -64,12 +64,31 @@ class RugnummerLezer:
         self.min_zekerheid = min_zekerheid
 
     def __call__(self, uitsnede: np.ndarray) -> tuple[int, float] | None:
-        # De hele uitsnede als één tekstregel lezen: snel (geen tekstzoeker) en in onze proef
-        # ook nauwkeuriger. Alleen als dat niets oplevert en de tekstzoeker aan staat, die nog proberen.
+        # De hele uitsnede als één tekstregel lezen: snel (geen tekstzoeker). Levert dat niets of
+        # één cijfer op, dan nog het midden van de rug, en eventueel de tekstzoeker.
         beste = self._beste(self._reader.recognize(uitsnede, allowlist="0123456789", detail=1))
-        if beste is None and self.met_tekstzoeker:
-            beste = self._beste(self._reader.readtext(uitsnede, allowlist="0123456789", detail=1))
+        # Op echte beelden kwamen tweecijferige nummers (10, 11, 12) er als los cijfer uit: armen,
+        # strepen en achtergrond zitten mee in de regel. Daarom ook het midden van de rug lezen.
+        if beste is None or beste[0] < 10:
+            h, b = uitsnede.shape[:2]
+            midden = uitsnede[int(0.08 * h):int(0.75 * h), int(0.18 * b):int(0.82 * b)]
+            if midden.size:
+                beste = self._beter(beste, self._beste(self._reader.recognize(midden, allowlist="0123456789", detail=1)))
+        if (beste is None or beste[0] < 10) and self.met_tekstzoeker:
+            beste = self._beter(beste, self._beste(self._reader.readtext(uitsnede, allowlist="0123456789", detail=1)))
         return beste
+
+    @staticmethod
+    def _beter(a: tuple[int, float] | None, b: tuple[int, float] | None) -> tuple[int, float] | None:
+        """Kiest tussen twee lezingen. Een tweecijferig nummer wint van een los cijfer dat erin zit
+        (1 tegen 12): dan is waarschijnlijk een cijfer weggevallen."""
+        if a is None or b is None:
+            return a or b
+        if b[0] >= 10 and a[0] < 10 and str(a[0]) in str(b[0]) and b[1] >= 0.6 * a[1]:
+            return b
+        if a[0] >= 10 and b[0] < 10 and str(b[0]) in str(a[0]) and a[1] >= 0.6 * b[1]:
+            return a
+        return a if a[1] >= b[1] else b
 
     def _beste(self, resultaten) -> tuple[int, float] | None:
         beste: tuple[int, float] | None = None

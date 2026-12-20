@@ -87,3 +87,20 @@ def test_echte_easyocr_leest_cijfers():
     beeld = np.full((160, 120, 3), 255, np.uint8)
     cv2.putText(beeld, "12", (10, 115), cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 0, 0), 8)
     assert lezer(beeld) is not None and lezer(beeld)[0] == 12
+
+
+class MiddenReader:
+    """Leest op de hele uitsnede alleen "1", op het smallere midden "12"."""
+
+    def __init__(self):
+        self.breedtes = []
+
+    def recognize(self, beeld, allowlist, detail):
+        self.breedtes.append(beeld.shape[1])
+        return [(None, "1", 0.8)] if len(self.breedtes) == 1 else [(None, "12", 0.7)]
+
+
+def test_midden_van_de_rug_vindt_tweecijferig_nummer():
+    r = MiddenReader()
+    assert RugnummerLezer(reader=r)(np.zeros((160, 100, 3), np.uint8)) == (12, 0.7)
+    assert r.breedtes[1] < r.breedtes[0]
