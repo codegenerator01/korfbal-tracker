@@ -76,6 +76,17 @@
   </section>
 
   <section class="kaart">
+    <h2>Eigen model trainen</h2>
+    <p class="stil">Met je <a href="/annoteren">geannoteerde beelden</a> leert de GPU-pc korf, bal en spelers herkennen. Daarna gebruikt elke nieuwe analyse dat model vanzelf. Een proef (15 rondes) duurt ongeveer 10–20 minuten, een volledige training (60 rondes) ongeveer een uur.</p>
+    <div id="training-info" class="stil">Laden…</div>
+    <form id="training-form" style="margin-top:8px">
+      <label class="stil">Rondes <select name="epochs"><option value="15">15 (proef)</option><option value="60" selected>60 (volledig)</option><option value="100">100</option></select></label>
+      <label class="stil">Model <select name="model"><option value="small">small (sneller)</option><option value="medium" selected>medium</option></select></label>
+      <button type="submit">Start training</button>
+    </form>
+  </section>
+
+  <section class="kaart">
     <h2>Video's</h2>
     <table><thead><tr><th>Titel</th><th>Status</th><th></th></tr></thead><tbody id="videos"></tbody></table>
   </section>
@@ -148,6 +159,7 @@ let laatsteVideos = "";
 
 async function verversStatus() {
   const s = await api("/api/status");
+  laatsteStatus = s;
   const w = s.worker;
   const wekken = s.wekken_ingesteld ? "" : " (wekken niet ingesteld)";
   $("#status").replaceChildren(
@@ -454,21 +466,26 @@ function resterend(j) {
 async function verversJobs() {
   const jobs = await api("/api/jobs");
   const blokken = jobs.map((j) => {
-    const naam = videoTitels[j.video_id] || `video ${j.video_id}`;
     const inst = j.instellingen || {};
+    const training = inst.soort === "training";
+    const naam = training ? "Training eigen model" : (videoTitels[j.video_id] || `video ${j.video_id}`);
     const deel = inst.eind ? ` · ${Math.round(inst.start / 60)}–${Math.round(inst.eind / 60)} min` : "";
     let midden;
     if (j.status === "wachtrij") midden = el("div", { class: "stil" }, "In de wachtrij: de GPU-pc wordt gewekt.");
     else if (j.status === "bezig") midden = voortgangBalk(j.voortgang, j.stap || "Bezig", resterend(j));
     else if (j.status === "gestopt") midden = el("div", { class: "stil" }, "Gestopt.");
     else if (j.status === "fout") midden = el("div", { class: "fout" }, "Mislukt: " + (j.fout || "onbekende fout"));
+    else if (training) {
+      const t = j.samenvatting || {};
+      midden = el("div", { class: "stil" }, `Klaar: ${t.epochs ?? inst.epochs} rondes op ${t.beelden ?? inst.beelden} beelden in ${mmss(t.duur_s || 0)}${t.map50 !== undefined ? ` · mAP50 ${t.map50} (1 = perfect)` : ""}. Nieuwe analyses gebruiken dit model.`);
+    }
     else {
       const open = openResultaten.has(j.id);
       midden = el("div", {}, el("button", { class: "licht", onclick: () => { open ? openResultaten.delete(j.id) : openResultaten.add(j.id); verversJobs(); } }, open ? "Verberg resultaat" : "Bekijk resultaat"),
         open ? resultaatBlok(j) : null);
     }
     return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
-      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
+      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, training ? ` · ${inst.model} · ${inst.epochs} rondes · ${inst.beelden} beelden` : ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
         j.status === "bezig" || j.status === "wachtrij"
           ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse stoppen", onclick: () => stopJob(j, naam) }, "Stoppen")
           : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen")),
@@ -485,8 +502,18 @@ async function verversJobs() {
   $("#jobs").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen analyses.")]));
 }
 
+let laatsteStatus = null;
+async function verversTraining() {
+  const a = await api("/api/annotaties");
+  const eigen = laatsteStatus && laatsteStatus.worker && laatsteStatus.worker.eigen_model;
+  const k = a.kaders || {};
+  $("#training-info").replaceChildren(
+    el("div", {}, `${a.tellingen.klaar} beelden klaar · ${k.korf || 0} korven, ${k.bal || 0} ballen, ${k.speler || 0} spelers`),
+    el("div", {}, eigen ? `In gebruik: eigen model (${eigen.model || "medium"}, getraind ${eigen.getraind || "?"}${eigen.map50 !== undefined ? `, mAP50 ${eigen.map50}` : ""})` : "In gebruik: standaardmodel (kent geen korf)"));
+}
+
 async function verversAlles() {
-  try { await verversStatus(); await verversVideos(); await verversJobs(); }
+  try { await verversStatus(); await verversVideos(); await verversJobs(); verversTraining().catch(() => {}); }
   catch (e) { $("#status").textContent = "Pi niet bereikbaar: " + e.message; }
 }
 
@@ -511,6 +538,15 @@ $("#upload-form").addEventListener("submit", (e) => {
   xhr.onload = () => { $("#upload-voortgang").textContent = xhr.status < 300 ? "Klaar" : "Mislukt"; $("#upload-bestand").value = ""; verversAlles(); };
   xhr.onerror = () => { $("#upload-voortgang").textContent = "Mislukt"; };
   xhr.send(data);
+});
+
+$("#training-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const d = new FormData(e.target);
+  try {
+    await api("/api/training", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ epochs: Number(d.get("epochs")), model: d.get("model") }) });
+    verversAlles();
+  } catch (err) { alert("Training starten mislukt: " + err.message); }
 });
 
 verversPloegen().catch(() => {});
