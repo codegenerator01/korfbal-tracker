@@ -468,13 +468,15 @@ async function verversJobs() {
   const blokken = jobs.map((j) => {
     const inst = j.instellingen || {};
     const training = inst.soort === "training";
-    const naam = training ? "Training eigen model" : (videoTitels[j.video_id] || `video ${j.video_id}`);
+    const voorann = inst.soort === "voorannoteren";
+    const naam = training ? "Training eigen model" : voorann ? "Spelers vooraf invullen" : (videoTitels[j.video_id] || `video ${j.video_id}`);
     const deel = inst.eind ? ` · ${Math.round(inst.start / 60)}–${Math.round(inst.eind / 60)} min` : "";
     let midden;
     if (j.status === "wachtrij") midden = el("div", { class: "stil" }, "In de wachtrij: de GPU-pc wordt gewekt.");
     else if (j.status === "bezig") midden = voortgangBalk(j.voortgang, j.stap || "Bezig", resterend(j));
     else if (j.status === "gestopt") midden = el("div", { class: "stil" }, "Gestopt.");
     else if (j.status === "fout") midden = el("div", { class: "fout" }, "Mislukt: " + (j.fout || "onbekende fout"));
+    else if (voorann) midden = el("div", { class: "stil" }, `Klaar: in ${(j.samenvatting || {}).aangevuld ?? 0} beelden spelers ingevuld. Kijk ze na bij `, el("a", { href: "/annoteren" }, "Annoteren"), ".");
     else if (training) {
       const t = j.samenvatting || {};
       midden = el("div", { class: "stil" }, `Klaar: ${t.epochs ?? inst.epochs} rondes op ${t.beelden ?? inst.beelden} beelden in ${mmss(t.duur_s || 0)}${t.map50 !== undefined ? ` · mAP50 ${t.map50} (1 = perfect)` : ""}. Nieuwe analyses gebruiken dit model.`);
@@ -485,7 +487,7 @@ async function verversJobs() {
         open ? resultaatBlok(j) : null);
     }
     return el("div", { style: "padding:10px 0;border-bottom:1px solid var(--lijn)" },
-      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, training ? ` · ${inst.model} · ${inst.epochs} rondes · ${inst.beelden} beelden` : ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
+      el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, voorann ? ` · ${inst.beelden} beelden` : training ? ` · ${inst.model} · ${inst.epochs} rondes · ${inst.beelden} beelden` : ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
         j.status === "bezig" || j.status === "wachtrij"
           ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse stoppen", onclick: () => stopJob(j, naam) }, "Stoppen")
           : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen")),

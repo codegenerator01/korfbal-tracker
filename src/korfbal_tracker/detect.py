@@ -162,3 +162,26 @@ class RFDETRDetector:
             if len(korven) > 2:  # hooguit twee korven op een veld
                 korven = korven[np.argsort(-korven.confidence)[:2]]
         return FrameDetecties(spelers=spelers, bal=ballen, korven=korven)
+
+
+class GecombineerdeDetector:
+    """Eigen model voor korf en bal, standaard COCO-model voor de spelers.
+
+    Een eigen model dat op weinig beelden met spelers is getraind, vindt in andere zalen of
+    buiten soms (bijna) geen spelers meer. Het COCO-model kent mensen uit miljoenen foto's.
+    Vindt het eigen model in een beeld geen bal, dan telt de bal van het COCO-model.
+    """
+
+    def __init__(self, eigen, standaard) -> None:
+        self.eigen = eigen
+        self.standaard = standaard
+        self.kent_korf = getattr(eigen, "kent_korf", False)
+
+    def batch(self, frames: list[np.ndarray]) -> list[FrameDetecties]:
+        a = detecteer_batch(self.eigen, frames)
+        b = detecteer_batch(self.standaard, frames)
+        return [FrameDetecties(spelers=y.spelers, bal=x.bal if len(x.bal) else y.bal, korven=x.korven)
+                for x, y in zip(a, b)]
+
+    def __call__(self, frame: np.ndarray) -> FrameDetecties:
+        return self.batch([frame])[0]

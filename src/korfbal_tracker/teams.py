@@ -86,6 +86,8 @@ class TeamIndeler:
         return self._kmeans is not None
 
     def train(self, uitsnedes: list[np.ndarray]) -> None:
+        if len(uitsnedes) < 4:
+            raise ValueError("Te weinig spelers gevonden om teams te leren (minimaal 4 nodig).")
         kenmerken = np.stack([kleur_kenmerk(u) for u in uitsnedes])
         if len(kenmerken) < 4:
             raise ValueError("Te weinig spelers gevonden om teams te leren (minimaal 4 nodig).")

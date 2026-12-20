@@ -112,6 +112,12 @@ def leer_teams(video: Path, detector: Detector, inst: Instellingen, voortgang: V
                 if u is not None:
                     uitsnedes.append(u)
         gedaan += len(groep)
+    if len(uitsnedes) < 4:
+        raise ValueError(
+            f"Te weinig spelers gevonden om de shirtkleuren te leren ({len(uitsnedes)}). "
+            + ("Het eigen getrainde model vindt hier (bijna) geen spelers: teken ook spelers in de "
+               "annotaties van deze video en train opnieuw, of zet het standaardmodel terug."
+               if getattr(detector, "kent_korf", False) else "Staan er spelers in dit stuk van de video?"))
     indeler = TeamIndeler()
     indeler.train(uitsnedes)
     return indeler

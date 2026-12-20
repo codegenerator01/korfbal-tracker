@@ -63,6 +63,10 @@
       <span class="stil" id="maak-uitkomst"></span>
     </form>
     <p class="stil">Neem beelden uit meerdere wedstrijden en zalen: ongeveer 400–500 in totaal is een goed begin.</p>
+    <form id="invul-form" style="margin-top:8px">
+      <button type="submit" class="licht" id="invul-knop">Spelers vooraf invullen (GPU-pc)</button>
+      <span class="stil" id="invul-uitkomst">Zoekt met het standaardmodel spelers in alle beelden waar nog geen spelers in staan. Die beelden komen terug bij "te doen": haal publiek en scheidsrechter weg en klik Klaar.</span>
+    </form>
   </section>
 
   <section class="kaart">
@@ -262,6 +266,15 @@ $("#maak-form").addEventListener("submit", async (e) => {
     if (!huidig) { const eerste = lijst.find((a) => a.status === "nieuw"); if (eerste) laad(eerste.id); }
   } catch (err) { $("#maak-uitkomst").textContent = "Mislukt: " + err.message; }
   finally { $("#maak-knop").disabled = false; }
+});
+$("#invul-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#invul-knop").disabled = true;
+  try {
+    const j = await api("/api/annotaties/spelers-invullen", { method: "POST" });
+    $("#invul-uitkomst").textContent = `Gestart voor ${j.instellingen.beelden} beelden. De GPU-pc wordt gewekt; de voortgang zie je op de hoofdpagina bij Analyses. Ververs deze pagina als het klaar is.`;
+  } catch (err) { $("#invul-uitkomst").textContent = "Lukt niet: " + err.message; }
+  finally { $("#invul-knop").disabled = false; }
 });
 $("#opslaan").onclick = () => opslaan("klaar");
 $("#overslaan").onclick = () => opslaan("overgeslagen");

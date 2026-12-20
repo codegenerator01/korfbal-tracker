@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
+import numpy as np
 
 from .. import __version__
 
@@ -150,21 +151,47 @@ def _korf_detector():
 
 
 def _detector(model: str):
-    """Laadt het model één keer. Staat er een eigen getraind model klaar, dan gaat dat voor."""
-    from ..detect import RFDETRDetector
+    """Laadt het model één keer. Staat er een eigen getraind model klaar, dan gaat dat voor:
+    voor korf en bal. Spelers komen standaard van het COCO-model (zie GecombineerdeDetector);
+    met KORFBAL_EIGEN_SPELERS=1 ook uit het eigen model."""
+    from ..detect import GecombineerdeDetector, RFDETRDetector
     from ..train import eigen_model
 
     eigen = eigen_model()
+    alleen_eigen = os.environ.get("KORFBAL_EIGEN_SPELERS") == "1"
     # Met de wijzigtijd erbij: na een nieuwe training laadt de worker vanzelf het nieuwe model.
-    sleutel = ("eigen", str(eigen[0]), eigen[1], eigen[0].stat().st_mtime) if eigen else ("coco", model)
+    sleutel = ("eigen", str(eigen[0]), eigen[1], eigen[0].stat().st_mtime, alleen_eigen, model) if eigen else ("coco", model)
     if sleutel not in _DETECTORS:
         _DETECTORS.clear()
         if eigen:
-            log.info("Eigen model gebruiken: %s (%s)", eigen[0], eigen[1])
-            _DETECTORS[sleutel] = RFDETRDetector(eigen[1], checkpoint=str(eigen[0]))
+            log.info("Eigen model gebruiken: %s (%s)%s", eigen[0], eigen[1], "" if alleen_eigen else " + COCO voor spelers")
+            eigen_det = RFDETRDetector(eigen[1], checkpoint=str(eigen[0]))
+            _DETECTORS[sleutel] = eigen_det if alleen_eigen else GecombineerdeDetector(eigen_det, RFDETRDetector(model))
         else:
             _DETECTORS[sleutel] = RFDETRDetector(model)
     return _DETECTORS[sleutel]
+
+
+def standaard_voorannoteren(beelden_zip: Path, uit_map: Path, inst: dict,
+                            voortgang: Callable[[float, str], None]) -> dict:
+    """Zoekt met het standaard COCO-model spelers in annotatiebeelden (om sneller te annoteren)."""
+    import cv2
+
+    from ..detect import RFDETRDetector
+
+    det = RFDETRDetector(inst.get("model", "medium"))
+    kaders: dict[str, list] = {}
+    with zipfile.ZipFile(beelden_zip) as z:
+        namen = [n for n in z.namelist() if n.endswith(".jpg")]
+        for i, naam in enumerate(namen):
+            beeld = cv2.imdecode(np.frombuffer(z.read(naam), np.uint8), cv2.IMREAD_COLOR)
+            if beeld is None:
+                continue
+            spelers = det(beeld).spelers
+            kaders[Path(naam).stem] = [[round(float(v), 1) for v in xyxy] + [round(float(c), 3)]
+                                       for xyxy, c in zip(spelers.xyxy, spelers.confidence)]
+            voortgang((i + 1) / max(len(namen), 1), f"spelers zoeken: beeld {i + 1} van {len(namen)}")
+    return {"soort": "voorannoteren", "beelden": len(kaders), "kaders": kaders}
 
 
 def naar_h264(pad: Path) -> None:
@@ -216,6 +243,7 @@ class Worker:
         busy_bestand: Path | None = Path("/var/lib/korfbal-worker/busy"),
         analyse: AnalyseFunctie = standaard_analyse,
         training: AnalyseFunctie = standaard_training,
+        voorannoteren: AnalyseFunctie = standaard_voorannoteren,
         client: httpx.Client | None = None,
         naam: str | None = None,
         voortgang_interval_s: float = 10.0,
@@ -235,6 +263,7 @@ class Worker:
         self.busy_bestand = busy_bestand
         self.analyse = analyse
         self.training = training
+        self.voorannoteren = voorannoteren
         self.naam = naam or socket.gethostname()
         self.voortgang_interval_s = voortgang_interval_s
         self.heartbeat_interval_s = heartbeat_interval_s
@@ -296,11 +325,11 @@ class Worker:
             tijdelijk.replace(pad)
         return pad
 
-    def _haal_dataset(self, job_id: int) -> Path:
+    def _haal_dataset(self, job_id: int, naam: str = "dataset.zip") -> Path:
         map_ = self.werk_map / "training"
         map_.mkdir(parents=True, exist_ok=True)
-        pad = map_ / f"dataset-{job_id}.zip"
-        r = met_herhaling(lambda: self.http.get(f"/api/worker/jobs/{job_id}/dataset.zip", timeout=600), slaap=self.slaap)
+        pad = map_ / f"{Path(naam).stem}-{job_id}.zip"
+        r = met_herhaling(lambda: self.http.get(f"/api/worker/jobs/{job_id}/{naam}", timeout=600), slaap=self.slaap)
         r.raise_for_status()
         pad.write_bytes(r.content)
         return pad
@@ -376,14 +405,15 @@ class Worker:
             inst = job.get("instellingen") or {}
             if uit_map.exists():
                 shutil.rmtree(uit_map)
-            if inst.get("soort") == "training":
+            if inst.get("soort") in ("training", "voorannoteren"):
                 melder(0.0, "beelden ophalen")
-                dataset = self._haal_dataset(job_id)
-                samenvatting = self.training(dataset, uit_map, inst, melder)
+                training = inst["soort"] == "training"
+                dataset = self._haal_dataset(job_id, "dataset.zip" if training else "beelden.zip")
+                samenvatting = (self.training if training else self.voorannoteren)(dataset, uit_map, inst, melder)
                 uit_map.mkdir(parents=True, exist_ok=True)
                 (uit_map / "samenvatting.json").write_text(json.dumps(samenvatting))
                 dataset.unlink(missing_ok=True)
-                self._meld(job_id, 0.99, "model klaargezet")
+                self._meld(job_id, 0.99, "model klaargezet" if training else "klaar")
             else:
                 melder(0.0, "video ophalen")
                 video = self._haal_video(job)
