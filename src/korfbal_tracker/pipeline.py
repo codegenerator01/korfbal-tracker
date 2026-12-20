@@ -23,6 +23,7 @@ import numpy as np
 import supervision as sv
 from tqdm import tqdm
 
+from .acties import schrijf_acties
 from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
 from .korf import Korf, KorfGeheugen, bal_bij_korf
@@ -78,6 +79,8 @@ class Samenvatting:
     tracks_per_team: dict[str, int] = field(default_factory=dict)
     balbezit: dict = field(default_factory=dict)
     korf: dict = field(default_factory=dict)
+    acties: dict = field(default_factory=dict)
+    """Schoten en goals (geschat uit bal en korf, zie acties.py)."""
     rugnummers: dict = field(default_factory=dict)
     tijden: dict = field(default_factory=dict)
     team_kleuren: dict = field(default_factory=dict)
@@ -341,6 +344,8 @@ def analyseer(
             "beelden_bal_bij_korf": korf_tellers["beelden_bal_bij_korf"],
             "zoekbeurten": korf_tellers["zoekbeurten"],
         }
+        with tijden.meet("acties"):
+            samenvatting.acties = schrijf_acties(uitvoer_map, info.fps)
     samenvatting.tijden = tijden.overzicht()
     (uitvoer_map / "samenvatting.json").write_text(
         json.dumps(asdict(samenvatting), indent=2, ensure_ascii=False), encoding="utf-8"
