@@ -5,7 +5,8 @@ Gebruik op de GPU-pc, met de dataset die de webapp exporteert:
     sudo /opt/korfbal-worker/venv/bin/korfbal train korfbal-dataset.zip
 
 Tijdens het trainen blijft de pc wakker (busy-bestand) en na afloop staat het model op de
-plek waar de worker het automatisch oppikt (na een herstart van de worker).
+plek waar de worker het automatisch oppikt. Makkelijker: de knop "Start training" in de
+webapp; dan doet de worker dit zelf.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import os
 import shutil
 import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 MODEL_MAP = Path(os.environ.get("KORFBAL_MODEL_MAP", "/var/lib/korfbal-worker/modellen"))
@@ -37,6 +39,61 @@ def eigen_model() -> tuple[Path, str] | None:
     return model, info.get("model", "medium")
 
 
+@contextmanager
+def _volg_training(epochs: int, voortgang, info: dict):
+    """Meldt de voortgang van RF-DETR's training (PyTorch Lightning) na elke epoch.
+
+    RF-DETR biedt daar geen eigen haakje voor; we voegen een Lightning-callback toe door
+    ``rfdetr.training.build_trainer`` tijdelijk te omhullen. Lukt dat niet (andere versie), dan
+    traint hij gewoon, zonder voortgang per epoch.
+    """
+    if voortgang is None:
+        yield
+        return
+    try:
+        import rfdetr.training as rt
+        from pytorch_lightning import Callback
+    except Exception:  # noqa: BLE001
+        yield
+        return
+
+    class Voortgang(Callback):
+        def on_train_epoch_end(self, trainer, pl_module) -> None:
+            epoch = int(trainer.current_epoch) + 1
+            m = trainer.callback_metrics
+            for sleutel, naam in (("val/mAP_50_95", "map50_95"), ("val/mAP_50", "map50")):
+                if sleutel in m:
+                    info[naam] = round(float(m[sleutel]), 3)
+            info["epoch"] = epoch
+            extra = f" · mAP50 {info['map50']:.2f}" if "map50" in info else ""
+            voortgang(min(epoch / epochs, 0.99), f"trainen: epoch {epoch} van {epochs}{extra}")
+
+    origineel = getattr(rt, "build_trainer", None)
+    if origineel is None:
+        yield
+        return
+
+    def build_trainer(*args, **kwargs):
+        kwargs["extra_callbacks"] = [*kwargs.get("extra_callbacks", ()), Voortgang()]
+        return origineel(*args, **kwargs)
+
+    rt.build_trainer = build_trainer
+    try:
+        yield
+    finally:
+        rt.build_trainer = origineel
+
+
+def model_info() -> dict | None:
+    """Gegevens van het geïnstalleerde eigen model (voor de webapp), of None."""
+    if not (MODEL_MAP / MODEL_BESTAND).exists():
+        return None
+    try:
+        return json.loads((MODEL_MAP / INFO_BESTAND).read_text())
+    except (OSError, ValueError):
+        return {"model": "medium"}
+
+
 def pak_uit(zip_pad: Path, doel: Path) -> Path:
     if doel.exists():
         shutil.rmtree(doel)
@@ -52,7 +109,11 @@ def pak_uit(zip_pad: Path, doel: Path) -> Path:
 
 
 def train(zip_pad: Path, model: str = "medium", epochs: int = 60, batch: int = 4, werk_map: Path | None = None,
-          installeer: bool = True, busy: Path | None = Path("/var/lib/korfbal-worker/busy")) -> Path:
+          installeer: bool = True, busy: Path | None = Path("/var/lib/korfbal-worker/busy"),
+          voortgang=None, info: dict | None = None) -> Path:
+    """Traint en installeert het model. ``voortgang(fractie, tekst)`` wordt na elke epoch
+    aangeroepen (mag een uitzondering gooien om te stoppen); ``info`` krijgt de laatste
+    meetwaarden (mAP) erbij."""
     import rfdetr
 
     werk_map = werk_map or Path("/var/lib/korfbal-worker/training")
@@ -66,9 +127,10 @@ def train(zip_pad: Path, model: str = "medium", epochs: int = 60, batch: int = 4
         busy.write_text("training")  # pc niet in slaap laten vallen
     try:
         m = klasse()
-        # 8 GB GPU: kleine batches, en gradiënten over 4 stappen optellen (effectief 16 per stap).
-        m.train(dataset_dir=str(data), epochs=epochs, batch_size=batch, grad_accum_steps=max(16 // batch, 1),
-                output_dir=str(uit))
+        info = info if info is not None else {}
+        with _volg_training(epochs, voortgang, info):
+            m.train(dataset_dir=str(data), epochs=epochs, batch_size=batch, grad_accum_steps=max(16 // batch, 1),
+                    output_dir=str(uit))
     finally:
         if busy:
             busy.unlink(missing_ok=True)
@@ -82,5 +144,6 @@ def train(zip_pad: Path, model: str = "medium", epochs: int = 60, batch: int = 4
         MODEL_MAP.mkdir(parents=True, exist_ok=True)
         shutil.copy2(beste, MODEL_MAP / MODEL_BESTAND)
         (MODEL_MAP / INFO_BESTAND).write_text(json.dumps(
-            {"model": model, "getraind": time.strftime("%Y-%m-%d %H:%M"), "epochs": epochs, "bron": str(beste)}))
+            {"model": model, "getraind": time.strftime("%Y-%m-%d %H:%M"), "epochs": epochs, "bron": str(beste),
+             **{k: v for k, v in (info or {}).items() if k.startswith("map")}}))
     return beste

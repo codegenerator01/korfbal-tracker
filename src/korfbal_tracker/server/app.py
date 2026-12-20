@@ -48,6 +48,15 @@ class AnalyseVerzoek(BaseModel):
     ploegen: list[int] = Field(default_factory=list, max_length=2)
 
 
+class TrainVerzoek(BaseModel):
+    model: str = Field("medium", pattern="^(nano|small|medium|large)$")
+    epochs: int = Field(60, ge=1, le=300)
+
+
+MIN_TRAIN_BEELDEN = 10
+TRAINING = "training"
+
+
 class AnnotatieMaakVerzoek(BaseModel):
     video_id: int
     aantal: int = Field(50, ge=1, le=300)
@@ -90,6 +99,7 @@ class Heartbeat(BaseModel):
     naam: str = "gpu-pc"
     gpu: str | None = None
     versie: str | None = None
+    eigen_model: dict | None = None  # het getrainde model dat de worker gebruikt (korfbal.json)
 
 
 class Voortgang(BaseModel):
@@ -258,12 +268,28 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
 
     @app.get("/api/annotaties-export.zip")
     def annotaties_export():
-        klaar = db.annotaties("klaar")
-        if len(klaar) < 3:
-            raise HTTPException(409, "Annoteer eerst minstens een paar beelden")
         zip_pad = cfg.data_map / "korfbal-dataset.zip"
-        exporteer_coco(klaar, cfg.annotatie_map, zip_pad)
+        _maak_dataset(zip_pad)
         return FileResponse(zip_pad, media_type="application/zip", filename="korfbal-dataset.zip")
+
+    def _maak_dataset(zip_pad: Path) -> int:
+        klaar = db.annotaties("klaar")
+        if len(klaar) < MIN_TRAIN_BEELDEN:
+            raise HTTPException(409, f"Annoteer eerst minstens {MIN_TRAIN_BEELDEN} beelden (nu {len(klaar)} klaar)")
+        exporteer_coco(klaar, cfg.annotatie_map, zip_pad)
+        return len(klaar)
+
+    @app.post("/api/training")
+    def start_training(v: TrainVerzoek):
+        klaar = len(db.annotaties("klaar"))
+        if klaar < MIN_TRAIN_BEELDEN:
+            raise HTTPException(409, f"Annoteer eerst minstens {MIN_TRAIN_BEELDEN} beelden (nu {klaar} klaar)")
+        if any(j["instellingen"].get("soort") == TRAINING and j["status"] in ("wachtrij", "bezig") for j in db.jobs()):
+            raise HTTPException(409, "Er loopt al een training")
+        # video_id 0: een training hoort niet bij één video.
+        job_id = db.nieuwe_job(0, {"soort": TRAINING, "model": v.model, "epochs": v.epochs, "beelden": klaar})
+        wekker.wek_als_nodig(direct=True)
+        return db.job(job_id)
 
     @app.get("/api/status")
     def status():
@@ -566,9 +592,19 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         job = db.claim_job()
         if not job:
             return {"job": None}
-        video = db.video(job["video_id"])
-        return {"job": {"id": job["id"], "video_id": job["video_id"], "video_naam": video["bestand"],
+        video = db.video(job["video_id"]) or {}
+        return {"job": {"id": job["id"], "video_id": job["video_id"], "video_naam": video.get("bestand"),
                         "instellingen": job["instellingen"]}}
+
+    @app.get("/api/worker/jobs/{job_id}/dataset.zip", dependencies=[Depends(alleen_worker)])
+    def worker_dataset(job_id: int):
+        job = db.job(job_id)
+        if not job or job["instellingen"].get("soort") != TRAINING:
+            raise HTTPException(404)
+        # Pas nu exporteren: dan doen ook beelden mee die na het starten nog zijn geannoteerd.
+        zip_pad = cfg.data_map / f"korfbal-dataset-{job_id}.zip"
+        _maak_dataset(zip_pad)
+        return FileResponse(zip_pad, media_type="application/zip")
 
     @app.get("/api/worker/jobs/{job_id}/video", dependencies=[Depends(alleen_worker)])
     def worker_video(job_id: int):

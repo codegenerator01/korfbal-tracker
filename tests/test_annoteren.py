@@ -131,3 +131,59 @@ def test_onveilige_zip_wordt_geweigerd(tmp_path):
         z.writestr("../buiten.txt", "x")
     with pytest.raises(ValueError):
         pak_uit(tmp_path / "slecht.zip", tmp_path / "doel")
+
+
+def test_training_via_de_knop(tmp_path):
+    """Start training in de webapp → worker haalt de dataset, traint (nep) en meldt het resultaat."""
+    from korfbal_tracker.worker.worker import Worker
+
+    cfg = Config(data_map=tmp_path / "ssd", worker_token="geheim", gpu_mac="")
+    client = TestClient(maak_app(cfg, wek_functie=lambda *a: None, start_planner=False))
+    video = tmp_path / "w.mp4"
+    maak_video(video)
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", video.read_bytes(), "video/mp4")}).json()
+    client.post("/api/annotaties", json={"video_id": v["id"], "aantal": 12})
+    lijst = client.get("/api/annotaties").json()["lijst"]
+    assert client.post("/api/training", json={"epochs": 15}).status_code == 409  # nog niets klaar
+    for a in lijst:
+        client.put(f"/api/annotaties/{a['id']}", json={"kaders": [{"klasse": "korf", "x1": 10, "y1": 10, "x2": 40, "y2": 50}],
+                                                       "status": "klaar"})
+    job = client.post("/api/training", json={"epochs": 15, "model": "small"}).json()
+    assert job["instellingen"] == {"soort": "training", "model": "small", "epochs": 15, "beelden": len(lijst)}
+    assert client.post("/api/training", json={}).status_code == 409  # er loopt er al een
+
+    gezien = {}
+
+    def nep_training(dataset, uit_map, inst, voortgang):
+        gezien["namen"] = zipfile.ZipFile(dataset).namelist()
+        voortgang(0.5, "trainen: epoch 8 van 15")
+        return {"soort": "training", "epochs": inst["epochs"], "beelden": inst["beelden"], "map50": 0.42, "duur_s": 5}
+
+    worker = Worker("http://test", "geheim", tmp_path / "gpu", busy_bestand=tmp_path / "busy",
+                    analyse=lambda *a: pytest.fail("geen analyse verwacht"), training=nep_training,
+                    client=client, voortgang_interval_s=0)
+    worker.http.headers["Authorization"] = "Bearer geheim"
+    assert worker.ronde() is True
+    assert "train/_annotations.coco.json" in gezien["namen"]
+    klaar = client.get(f"/api/jobs").json()[0]
+    assert klaar["status"] == "klaar" and klaar["samenvatting"]["map50"] == 0.42
+    assert not (tmp_path / "gpu" / "training" / f"dataset-{job['id']}.zip").exists()
+
+
+def test_voortgang_per_epoch_via_lightning_callback(monkeypatch):
+    rt = pytest.importorskip("rfdetr.training")
+    pytest.importorskip("pytorch_lightning")
+    from types import SimpleNamespace
+
+    from korfbal_tracker.train import _volg_training
+
+    ontvangen = {}
+    monkeypatch.setattr(rt, "build_trainer", lambda *a, **k: ontvangen.setdefault("cb", k["extra_callbacks"]))
+    meldingen, info = [], {}
+    with _volg_training(10, lambda f, t: meldingen.append((f, t)), info):
+        rt.build_trainer("config", extra_callbacks=())
+    (cb,) = ontvangen["cb"]
+    import torch
+
+    cb.on_train_epoch_end(SimpleNamespace(current_epoch=4, callback_metrics={"val/mAP_50": torch.tensor(0.61)}), None)
+    assert meldingen == [(0.5, "trainen: epoch 5 van 10 · mAP50 0.61")] and info["map50"] == 0.61

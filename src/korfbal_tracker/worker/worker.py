@@ -9,6 +9,7 @@ Werkt volgens hetzelfde pull-patroon als de gpu-worker van werkmaat-buddy:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -77,6 +78,46 @@ def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callabl
                             nummer_lezer=lezer))
 
 
+def standaard_training(dataset: Path, uit_map: Path, inst: dict, voortgang: Callable[[float, str], None]) -> dict:
+    """Traint het eigen model op de GPU-pc en zet het klaar voor de volgende analyses."""
+    from ..train import train
+
+    import threading
+
+    begin = time.time()
+    info: dict = {}
+    laatst = {"fractie": 0.0, "tekst": "trainen", "tijd": time.time()}
+    stop = threading.Event()
+    gestopt: list[BaseException] = []
+
+    def per_epoch(fractie: float, tekst: str) -> None:
+        if gestopt:
+            raise gestopt[0]
+        laatst.update(fractie=fractie, tekst=tekst, tijd=time.time())
+        voortgang(fractie, tekst)
+
+    def wakker_houden() -> None:
+        # Ook zonder epoch-meldingen (eerste epoch, gewichten downloaden) moet de Pi blijven horen
+        # dat we leven; anders zet hij de training na 20 minuten opnieuw in de wachtrij.
+        while not stop.wait(30):
+            if time.time() - laatst["tijd"] >= 30:
+                minuten = round((time.time() - begin) / 60)
+                try:
+                    voortgang(laatst["fractie"], f"{laatst['tekst']} · {minuten} min bezig")
+                except Afgebroken as e:
+                    gestopt.append(e)  # stoppen bij de volgende epoch
+
+    tikker = threading.Thread(target=wakker_houden, daemon=True)
+    tikker.start()
+    try:
+        beste = train(dataset, model=inst.get("model", "medium"), epochs=int(inst.get("epochs", 60)),
+                      werk_map=uit_map.parent.parent / "training", busy=None, voortgang=per_epoch, info=info)
+    finally:
+        stop.set()
+    return {"soort": "training", "model": inst.get("model", "medium"), "epochs": int(inst.get("epochs", 60)),
+            "beelden": inst.get("beelden"), "checkpoint": beste.name, "duur_s": round(time.time() - begin), **info}
+
+
 _DETECTORS: dict = {}
 _KORF: list = []
 _LEZER: list = []
@@ -114,7 +155,8 @@ def _detector(model: str):
     from ..train import eigen_model
 
     eigen = eigen_model()
-    sleutel = ("eigen", str(eigen[0]), eigen[1]) if eigen else ("coco", model)
+    # Met de wijzigtijd erbij: na een nieuwe training laadt de worker vanzelf het nieuwe model.
+    sleutel = ("eigen", str(eigen[0]), eigen[1], eigen[0].stat().st_mtime) if eigen else ("coco", model)
     if sleutel not in _DETECTORS:
         _DETECTORS.clear()
         if eigen:
@@ -156,6 +198,15 @@ def gpu_naam() -> str | None:
         return None
 
 
+def _model_info() -> dict | None:
+    try:
+        from ..train import model_info
+
+        return model_info()
+    except Exception:  # noqa: BLE001 - de heartbeat mag hier nooit op stuklopen
+        return None
+
+
 class Worker:
     def __init__(
         self,
@@ -164,6 +215,7 @@ class Worker:
         werk_map: Path,
         busy_bestand: Path | None = Path("/var/lib/korfbal-worker/busy"),
         analyse: AnalyseFunctie = standaard_analyse,
+        training: AnalyseFunctie = standaard_training,
         client: httpx.Client | None = None,
         naam: str | None = None,
         voortgang_interval_s: float = 10.0,
@@ -182,6 +234,7 @@ class Worker:
         self.werk_map = Path(werk_map)
         self.busy_bestand = busy_bestand
         self.analyse = analyse
+        self.training = training
         self.naam = naam or socket.gethostname()
         self.voortgang_interval_s = voortgang_interval_s
         self.heartbeat_interval_s = heartbeat_interval_s
@@ -194,7 +247,8 @@ class Worker:
         if not forceer and time.time() - self._laatste_heartbeat < self.heartbeat_interval_s:
             return
         r = met_herhaling(lambda: self.http.post(
-            "/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__}), slaap=self.slaap)
+            "/api/worker/heartbeat", json={"naam": self.naam, "gpu": self._gpu, "versie": __version__,
+                                           "eigen_model": _model_info()}), slaap=self.slaap)
         r.raise_for_status()
         self._laatste_heartbeat = time.time()
         try:
@@ -240,6 +294,15 @@ class Worker:
                 for stuk in r.iter_bytes(8 * 1024 * 1024):
                     f.write(stuk)
             tijdelijk.replace(pad)
+        return pad
+
+    def _haal_dataset(self, job_id: int) -> Path:
+        map_ = self.werk_map / "training"
+        map_.mkdir(parents=True, exist_ok=True)
+        pad = map_ / f"dataset-{job_id}.zip"
+        r = met_herhaling(lambda: self.http.get(f"/api/worker/jobs/{job_id}/dataset.zip", timeout=600), slaap=self.slaap)
+        r.raise_for_status()
+        pad.write_bytes(r.content)
         return pad
 
     def _meld(self, job_id: int, fractie: float, stap: str) -> None:
@@ -305,18 +368,28 @@ class Worker:
             return False
 
         job_id = job["id"]
-        log.info("Analyse %s gestart", job_id)
+        log.info("Taak %s gestart (%s)", job_id, (job.get("instellingen") or {}).get("soort", "analyse"))
         self._bezig(True)
         uit_map = self.werk_map / "resultaten" / str(job_id)
         try:
             melder = self._voortgang_melder(job_id)
-            melder(0.0, "video ophalen")
-            video = self._haal_video(job)
+            inst = job.get("instellingen") or {}
             if uit_map.exists():
                 shutil.rmtree(uit_map)
-            samenvatting = self.analyse(video, uit_map, job.get("instellingen") or {}, melder)
-            self._meld(job_id, 0.99, "video omzetten en terugsturen")
-            naar_h264(uit_map / "analyse.mp4")
+            if inst.get("soort") == "training":
+                melder(0.0, "beelden ophalen")
+                dataset = self._haal_dataset(job_id)
+                samenvatting = self.training(dataset, uit_map, inst, melder)
+                uit_map.mkdir(parents=True, exist_ok=True)
+                (uit_map / "samenvatting.json").write_text(json.dumps(samenvatting))
+                dataset.unlink(missing_ok=True)
+                self._meld(job_id, 0.99, "model klaargezet")
+            else:
+                melder(0.0, "video ophalen")
+                video = self._haal_video(job)
+                samenvatting = self.analyse(video, uit_map, inst, melder)
+                self._meld(job_id, 0.99, "video omzetten en terugsturen")
+                naar_h264(uit_map / "analyse.mp4")
             zip_pad = self._zip(uit_map)
             # Het resultaat is het waardevolst: vaker en langer opnieuw proberen.
             r = met_herhaling(lambda: self.http.post(
