@@ -60,6 +60,7 @@ def test_pijplijn_eind_tot_eind(tmp_path):
 
     assert (uit / "analyse.mp4").stat().st_size > 0
     assert (uit / "balbezit.csv").exists()
+    assert (uit / "camera.csv").exists()  # BoT-SORT met camerabeweging is de standaard
     assert set(s.balbezit["procent_van_tijd"]) == {"A", "B", "onbekend"}
     assert "gpu_thread_detectie" in s.tijden and "tracking_teams" in s.tijden
     assert s.beelden_geanalyseerd == N
@@ -261,3 +262,23 @@ def test_nieuw_volgnummer_neemt_rugnummer_over():
     # Ver weg of te laat: geen erfenis.
     beeld(40, [5], [[900, 100, 940, 200]], [0])
     assert nummers.nummer(5) is None
+
+
+def test_camerapad_rekent_terug_naar_eerste_beeld(tmp_path):
+    from korfbal_tracker.pipeline import CameraPad
+
+    pad = CameraPad(tmp_path / "camera.csv")
+    schuif = np.array([[1, 0, -10], [0, 1, 0]], dtype=float)  # elk beeld schuift alles 10 px naar links
+    for b in range(1, 4):
+        pad.stap(b, schuif)
+    pad.sluit()
+    laatste = list(csv.DictReader(open(tmp_path / "camera.csv")))[-1]
+    # x=0 in beeld 3 was x=30 in het eerste beeld.
+    assert float(laatste["c"]) == 30.0 and float(laatste["a"]) == 1.0
+
+
+def test_pijplijn_met_oude_tracker(tmp_path):
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+    s = analyseer(video, tmp_path / "uit", NepDetector(), Instellingen(team_leer_beelden=10, tracker="bytetrack"))
+    assert s.beelden_geanalyseerd == N and not (tmp_path / "uit" / "camera.csv").exists()

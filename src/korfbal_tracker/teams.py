@@ -241,12 +241,16 @@ class TrackTeamStemmer:
         return dict(self._geschiedenis)
 
 
-def team_knippen(stemmen: list[tuple[int, int]], venster: int = 9, min_lengte: int = 12) -> list[int]:
+def team_knippen(stemmen: list[tuple[int, int]], venster: int = 9, min_lengte: int = 12,
+                 min_beelden: int = 0, onbekend_factor: float = 2.0) -> list[int]:
     """Beeldnummers waar een track van team wisselt, uit de stemmen (beeld, team).
 
-    Eerst gladstrijken (meerderheid over ``venster`` stemmen), dan stukken korter dan
-    ``min_lengte`` stemmen bij de buren voegen; waar daarna het team wisselt, knippen we.
-    Werkt in één keer door de lijst, ook voor tracks met duizenden stemmen.
+    Eerst gladstrijken (meerderheid over ``venster`` stemmen), dan stukken die te kort zijn bij de
+    buren voegen; waar daarna het team wisselt, knippen we. Te kort is: minder dan ``min_lengte``
+    stemmen, of korter dan ``min_beelden`` beelden. Een stuk "geen team" moet ``onbekend_factor``
+    keer zo lang zijn: een speler die even grijs lijkt (schaduw, onscherp, half achter een ander)
+    is meestal nog dezelfde speler. Dit knippen gaf in #17 bij een kwart van de tracks een nieuwe
+    speler terwijl er niets wisselde. Werkt in één keer door de lijst.
     """
     stemmen = sorted(stemmen)
     if len(stemmen) < 2 * min_lengte:
@@ -268,7 +272,13 @@ def team_knippen(stemmen: list[tuple[int, int]], venster: int = 9, min_lengte: i
             reeksen[-1][2] += 1
         else:
             reeksen.append([t, i, 1])
-    lang = [r for r in reeksen if r[2] >= min_lengte]
+
+    def lang_genoeg(r: list[int]) -> bool:
+        factor = onbekend_factor if r[0] == ONBEKEND else 1.0
+        duur = stemmen[r[1] + r[2] - 1][0] - stemmen[r[1]][0]
+        return r[2] >= min_lengte * factor and duur >= min_beelden * factor
+
+    lang = [r for r in reeksen if lang_genoeg(r)]
     knippen = []
     for vorige, volgende in zip(lang, lang[1:]):
         if vorige[0] != volgende[0]:
