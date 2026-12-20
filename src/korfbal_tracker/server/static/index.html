@@ -450,6 +450,10 @@ async function verwijderVideo(v) {
   catch (err) { alert("Verwijderen mislukt: " + err.message); }
 }
 
+async function opnieuwJob(j, naam) {
+  try { const n = await api(`/api/jobs/${j.id}/opnieuw`, { method: "POST" }); laatsteJobs = ""; verversJobs(); }
+  catch (err) { alert("Opnieuw starten mislukt: " + err.message); }
+}
 async function stopJob(j, naam) {
   if (!confirm(`Analyse #${j.id} van "${naam}" stoppen? De GPU-pc breekt hem binnen ongeveer 10 seconden af.`)) return;
   try { await api(`/api/jobs/${j.id}/stop`, { method: "POST" }); laatsteJobs = ""; verversJobs(); }
@@ -498,7 +502,10 @@ async function verversJobs() {
       el("div", {}, el("b", {}, `#${j.id} ${naam}`), el("span", { class: "stil" }, voorann ? ` · ${inst.beelden} beelden` : training ? ` · ${inst.model} · ${inst.epochs} rondes · ${inst.beelden} beelden` : ` · model ${inst.model}${inst.stap > 1 ? ` · elk ${inst.stap}e beeld` : ""}${deel}`),
         j.status === "bezig" || j.status === "wachtrij"
           ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse stoppen", onclick: () => stopJob(j, naam) }, "Stoppen")
-          : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen")),
+          : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen"),
+        !training && !voorann && j.status !== "bezig" && j.status !== "wachtrij"
+          ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Dezelfde video met dezelfde instellingen opnieuw analyseren, als nieuwe run", onclick: () => opnieuwJob(j, naam) }, "Opnieuw analyseren")
+          : null),
       midden);
   };
   // Per analyse alleen opnieuw opbouwen wat echt veranderd is. Voortgang (balk, tekst) wordt ter

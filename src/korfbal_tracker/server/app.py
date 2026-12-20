@@ -360,16 +360,41 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             raise HTTPException(404, "Video bestaat niet")
         if v["status"] != "klaar":
             raise HTTPException(409, "Video is nog niet klaar met downloaden")
-        instellingen = verzoek.model_dump()
         ploegen = [db.ploeg(p) for p in verzoek.ploegen]
         if any(p is None for p in ploegen):
             raise HTTPException(404, "Ploeg bestaat niet")
+        return _zet_in_wachtrij(video_id, verzoek.model_dump(), ploegen)
+
+    def _zet_in_wachtrij(video_id: int, instellingen: dict, ploegen: list[dict]) -> dict:
         # De lezer accepteert dan alleen nummers die in een van de selecties staan.
         nummers = sorted({s["nummer"] for p in ploegen for s in p["spelers"]})
         instellingen["toegestane_nummers"] = nummers or None
         job_id = db.nieuwe_job(video_id, instellingen)
         wekker.wek_als_nodig(direct=True)
         return db.job(job_id)
+
+    @app.post("/api/jobs/{job_id}/opnieuw")
+    def opnieuw_analyseren(job_id: int):
+        """Zet dezelfde analyse (zelfde video en instellingen) opnieuw in de wachtrij, als nieuwe run."""
+        job = db.job(job_id)
+        if not job:
+            raise HTTPException(404, "Analyse bestaat niet")
+        if not job["video_id"] or job["instellingen"].get("soort"):
+            raise HTTPException(409, "Alleen een video-analyse kan opnieuw worden gestart")
+        v = db.video(job["video_id"])
+        if not v or v["status"] != "klaar":
+            raise HTTPException(409, "De video van deze analyse bestaat niet meer")
+        oud = job["instellingen"]
+        velden = {k: oud[k] for k in AnalyseVerzoek.model_fields if k in oud}
+        # Verwijderde ploegen vallen weg; de rest van de instellingen blijft gelijk. Ploegen die de
+        # vorige run zelf heeft aangemaakt gaan niet mee: die zou de nummerlezer anders beperken tot
+        # wat de vorige run (misschien fout) las. De nieuwe run maakt ze opnieuw aan.
+        oude_ids = [] if oud.get("ploegen_automatisch") else velden.get("ploegen", [])
+        ploegen = [p for p in (db.ploeg(i) for i in oude_ids) if p]
+        velden["ploegen"] = [p["id"] for p in ploegen]
+        instellingen = AnalyseVerzoek(**velden).model_dump()
+        instellingen["opnieuw_van"] = job_id
+        return _zet_in_wachtrij(job["video_id"], instellingen, ploegen)
 
     @app.post("/api/jobs/{job_id}/stop")
     def stop_job(job_id: int):
