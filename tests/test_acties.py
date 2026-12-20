@@ -30,11 +30,13 @@ def maak_wedstrijd(map_):
         beeld(nr, (100, 350), 1)          # nr 5 heeft de bal
     for nr in range(30, 60):
         beeld(nr, (300, 350), 2)          # pass naar nr 7
-    for nr in range(60, 66):
-        beeld(nr, (510, 170), 2)          # bal boven de korf (bezitter blijft nr 7)
-    for nr in range(66, 70):
+    for nr in range(60, 64):
+        beeld(nr, (510, 170 + 5 * nr - 300), 2)  # bal zakt vlak boven de korf (bezitter blijft nr 7)
+    beeld(64, None, 2)                    # even achter de korf
+    beeld(65, (511, 225), 2)              # recht onder de korf weer in beeld...
+    beeld(66, (511, 238), 2)              # ...en nog vallend: goal
+    for nr in range(67, 71):
         beeld(nr, None, 2)
-    beeld(70, (511, 240), 2)              # recht onder de korf: goal
     for nr in range(71, 200):
         beeld(nr, (400, 350), 3)          # B heeft de bal
     for nr in range(200, 204):
@@ -99,3 +101,18 @@ def test_acties_csv_en_webapp(tmp_path):
     # Correctie in de webapp: track 2 is eigenlijk team B → geen assist meer van nr 5 (team A).
     client.put(f"/api/jobs/{jid}/correcties/tracks/2", json={"team": "B"})
     assert client.get(f"/api/jobs/{jid}/acties").json()["schoten"][0]["assist"] is None
+
+
+def test_bal_naast_de_korf_of_later_vastgehouden_is_geen_goal(tmp_path):
+    """Zo zagen de valse goals in #15/#17 eruit."""
+    from korfbal_tracker.acties import Instellingen, _goals
+
+    # Bal valt op 0,5 korfbreedte naast de korf.
+    naast = [(0, 0.5, -0.5, 0), (2, 0.5, 1.0, 0), (3, 0.5, 1.5, 0)]
+    # Bal hangt boven de korf, maar wordt pas 1,1 s later onder de korf vastgehouden.
+    later = [(0, 0.0, -0.5, 0), (66, 0.1, 3.5, 0), (67, 0.1, 3.5, 0)]
+    # Echte goal: recht boven, 4 beelden weg, recht onder en nog vallend.
+    echt = [(0, 0.05, -0.4, 0), (4, 0.1, 1.0, 0), (6, 0.1, 1.4, 0)]
+    inst = Instellingen()
+    assert _goals(naast, 60, inst) == [] and _goals(later, 60, inst) == []
+    assert _goals(echt, 60, inst) == [0]

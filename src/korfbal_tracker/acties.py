@@ -9,10 +9,12 @@ Hoe we het herkennen (alles in beeldpixels; korf en bal draaien samen mee met de
 - **Schot**: de bal is te zien bóven de korf (hoger dan de bovenrand) en horizontaal dichtbij,
   binnen één korfbreedte van het midden. Een speler kan de bal niet zo hoog vasthouden, dus de
   bal is dan in de lucht richting korf. Beelden die dicht op elkaar liggen zijn één schot.
-- **Goal**: na zo'n beeld boven de korf zien we de bal binnen ``goal_binnen_s`` ónder de korf,
-  recht eronder (binnen ``goal_breedte`` korfbreedtes van het midden). Dit is een schatting:
-  een bal die vlak vóór of achter de korf langs valt, kan er vanaf de zijkant hetzelfde
-  uitzien. Daarom kun je elk schot in de webapp aanklikken en zelf nakijken.
+- **Goal**: de bal hangt vlak boven de korf (binnen ``goal_breedte`` korfbreedtes van het
+  midden), verdwijnt kort achter de korf en de eerstvolgende keer dat we hem zien (binnen
+  ``goal_gat_s``) is hij recht onder de korf, nog vallend. Getoetst tegen het scorebord van
+  #15 en #17: alle 7 echte goals gevonden, 3 van de 12 meldingen fout (een ruimere regel gaf
+  36 meldingen). Een bal die vlak langs of op de rand en er dan achter af valt, blijft lastig;
+  daarom kun je elk schot in de webapp aanklikken en zelf nakijken.
 - **Schutter**: wie de bal het laatst had voordat hij boven de korf kwam.
 - **Assist**: wie de bal daarvoor had, als dat een ploeggenoot was en de schutter de bal pas
   kort (``assist_binnen_s``) voor het schot kreeg.
@@ -53,10 +55,11 @@ class Instellingen:
     """Bal boven de korf telt als schot binnen zoveel korfbreedtes van het midden."""
     schot_hoogte: float = 4.0
     """...en hooguit zoveel korfhoogtes boven de korf (hoger is iets anders, bijv. een lamp)."""
-    goal_breedte: float = 0.6
-    goal_diepte: float = 4.0
-    """Bal onder de korf: hooguit zoveel korfhoogtes onder de onderrand."""
-    goal_binnen_s: float = 1.2
+    goal_breedte: float = 0.3
+    """Voor een goal moet de bal boven én onder de korf binnen zoveel korfbreedtes van het midden zijn."""
+    goal_gat_s: float = 0.4
+    """De eerstvolgende waarneming na 'boven de korf' moet binnen deze tijd vallen."""
+    goal_samenvoegen_s: float = 3.0
     samenvoegen_s: float = 1.0
     """Beelden boven de korf die minder dan dit uit elkaar liggen zijn één schot."""
     assist_binnen_s: float = 5.0
@@ -93,17 +96,16 @@ def lees_teams(detecties: Path) -> dict[tuple[int, int], tuple[str, int | None, 
     return uit
 
 
-def _zone(bal: tuple[float, float], korf: tuple[float, float, float, float], inst: Instellingen) -> str | None:
-    """'boven' / 'onder' / None: waar de bal is ten opzichte van de korf."""
-    x, y = bal
-    x1, y1, x2, y2 = korf
-    b, h = max(x2 - x1, 1.0), max(y2 - y1, 1.0)
-    mx = (x1 + x2) / 2
-    if y < y1 and y1 - y <= inst.schot_hoogte * h and abs(x - mx) <= inst.schot_breedte * b:
-        return "boven"
-    if y > y2 and y - y2 <= inst.goal_diepte * h and abs(x - mx) <= inst.goal_breedte * b:
-        return "onder"
-    return None
+def _plek(bal: tuple[float, float], korven: list) -> tuple[float, float, int]:
+    """(dx, dy, korf) t.o.v. de dichtstbijzijnde korf. dx = afstand tot het midden in
+    korfbreedtes; dy = afstand tot de bovenrand in korfhoogtes (negatief = erboven, 1 = onderrand)."""
+    beste = None
+    for k_nr, (x1, y1, x2, y2) in korven:
+        dx = (bal[0] - (x1 + x2) / 2) / max(x2 - x1, 1.0)
+        dy = (bal[1] - y1) / max(y2 - y1, 1.0)
+        if beste is None or abs(dx) < abs(beste[0]):
+            beste = (dx, dy, k_nr)
+    return beste
 
 
 Identiteit = Callable[[int | None, int | None, str, int | None], tuple[str, int | None]]
@@ -121,7 +123,7 @@ def vind_acties(map_: Path, fps: float, identiteit: Identiteit | None = None,
     teams = lees_teams(map_ / "detecties.csv")
 
     contacten: list[Balcontact] = []
-    momenten: list[tuple[int, str, int]] = []  # (beeld, zone, korf)
+    punten: list[tuple[int, float, float, int]] = []  # (beeld, dx, dy, korf)
     with open(map_ / "balbezit.csv", newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             beeld = int(r["beeld"])
@@ -140,33 +142,55 @@ def vind_acties(map_: Path, fps: float, identiteit: Identiteit | None = None,
             bal = (_getal(r["bal_x"]), _getal(r["bal_y"]))
             if bal[0] is None or bal[1] is None:
                 continue
-            for k_nr, xyxy in korven[beeld]:
-                zone = _zone(bal, xyxy, inst)
-                if zone:
-                    momenten.append((beeld, zone, k_nr))
-                    break
+            punten.append((beeld, *_plek(bal, korven[beeld])))
 
-    schoten = _groepeer(momenten, fps, inst)
+    schoten = _schoten(punten, fps, inst)
+    _markeer_goals(schoten, _goals(punten, fps, inst), fps, inst)
     for s in schoten:
         _wie(s, contacten, fps, inst)
     return {"schoten": [asdict(s) for s in schoten], **_tellingen(schoten)}
 
 
-def _groepeer(momenten: list[tuple[int, str, int]], fps: float, inst: Instellingen) -> list[Schot]:
+def _schoten(punten: list, fps: float, inst: Instellingen) -> list[Schot]:
     schoten: list[Schot] = []
-    laatste_boven = None
-    for beeld, zone, korf in momenten:
-        if zone == "boven":
-            if schoten and laatste_boven is not None and (beeld - laatste_boven) / fps <= inst.samenvoegen_s:
-                schoten[-1].eind_beeld = beeld
-            else:
-                schoten.append(Schot(beeld, round(beeld / fps, 2), korf, False, eind_beeld=beeld))
-            laatste_boven = beeld
-        elif zone == "onder" and schoten and laatste_boven is not None:
-            if 0 < (beeld - laatste_boven) / fps <= inst.goal_binnen_s:
-                schoten[-1].goal = True
-                schoten[-1].eind_beeld = beeld
+    for beeld, dx, dy, korf in punten:
+        if not (-inst.schot_hoogte <= dy < 0 and abs(dx) <= inst.schot_breedte):
+            continue
+        if schoten and (beeld - schoten[-1].eind_beeld) / fps <= inst.samenvoegen_s:
+            schoten[-1].eind_beeld = beeld
+        else:
+            schoten.append(Schot(beeld, round(beeld / fps, 2), korf, False, eind_beeld=beeld))
     return schoten
+
+
+def _goals(punten: list, fps: float, inst: Instellingen) -> list[int]:
+    """Beeldnummers (bal boven de korf) van waarschijnlijke goals."""
+    bx = inst.goal_breedte
+    goals: list[int] = []
+    for i, (b, dx, dy, _) in enumerate(punten[:-1]):
+        if not (abs(dx) <= bx and -1.0 <= dy <= 0.2):
+            continue
+        b2, dx2, dy2, _ = punten[i + 1]  # eerstvolgende keer dat we de bal weer zien
+        if (b2 - b) / fps > inst.goal_gat_s or not (0.7 <= dy2 <= 2.5 and abs(dx2) <= bx):
+            continue
+        # Daarna nog verder vallend, recht onder de korf.
+        daarna = [p for p in punten[i + 2:i + 7] if (p[0] - b2) / fps <= 0.15]
+        if daarna and daarna[-1][2] > dy2 and all(abs(p[1]) <= bx + 0.2 for p in daarna):
+            if not goals or (b - goals[-1]) / fps > inst.goal_samenvoegen_s:
+                goals.append(b)
+    return goals
+
+
+def _markeer_goals(schoten: list[Schot], goals: list[int], fps: float, inst: Instellingen) -> None:
+    """Zet goal=True op het schot waar de goal bij hoort; een goal zonder schot wordt een schot."""
+    marge = int(round(fps * 1.0))
+    for g in goals:
+        bij = [s for s in schoten if s.beeld - marge <= g <= s.eind_beeld + marge]
+        if bij:
+            bij[0].goal = True
+        else:
+            schoten.append(Schot(g, round(g / fps, 2), 0, True, eind_beeld=g))
+    schoten.sort(key=lambda s: s.beeld)
 
 
 def _persoon(c: Balcontact) -> dict:
