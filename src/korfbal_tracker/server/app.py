@@ -30,11 +30,13 @@ from .annotaties import KLASSEN, exporteer_coco, haal_beelden, kies_beelden, voo
 from .overlay import (OverlayMaker, foto, lees_correcties, maak_video, pas_toe_op_spelers, schrijf_correcties,
                       zet_correctie)
 from .selectie import koppel_ploegen, lees_spelers, spelers_met_namen, stel_selecties_voor
+from .veld_api import registreer as registreer_veld
+from ..veld import lees_veld
 from .wol import wek
 
 log = logging.getLogger("korfbal.server")
 STATIC = Path(__file__).parent / "static"
-RESULTAAT_BESTANDEN = ("analyse.mp4", "analyse_origineel.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "spelers.csv", "samenvatting.json")
+RESULTAAT_BESTANDEN = ("analyse.mp4", "analyse_origineel.mp4", "detecties.csv", "balbezit.csv", "korven.csv", "rugnummers.csv", "spelers.csv", "samenvatting.json", "veldposities.csv")
 MAX_RESULTAAT_BYTES = 8 * 1024**3
 
 
@@ -439,6 +441,7 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         for j in uit:
             j["video_opnieuw"] = overlay.openbaar(j["id"])
             j["heeft_origineel"] = (cfg.resultaat_map / str(j["id"]) / "analyse_origineel.mp4").exists()
+            j["heeft_veld"] = (cfg.resultaat_map / str(j["id"]) / "veld.json").exists()
         return uit
 
     @app.get("/api/jobs/{job_id}/spelers")
@@ -449,10 +452,23 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             raise HTTPException(404, "Geen spelers voor deze analyse")
         map_ = cfg.resultaat_map / str(job_id)
         correcties = lees_correcties(map_)
-        uit = spelers_met_namen(pas_toe_op_spelers(lees_spelers(pad), correcties), _ploegen_van(job))
+        uit = spelers_met_namen(pas_toe_op_spelers(lees_spelers(pad), correcties, _buiten_veld(map_)),
+                                _ploegen_van(job))
         uit["fps"] = (job.get("samenvatting") or {}).get("fps")
         uit["tracks"] = correcties["tracks"]
         return uit
+
+    def _buiten_veld(map_: Path) -> list[int]:
+        return (lees_veld(map_) or {}).get("buiten_spelers", [])
+
+    def _namen(job: dict, map_: Path) -> tuple[dict, dict]:
+        """(team, rugnummer) → naam en team → ploegnaam, met de laatste correcties."""
+        spelers = pas_toe_op_spelers(lees_spelers(map_ / "spelers.csv"), lees_correcties(map_), _buiten_veld(map_)) \
+            if (map_ / "spelers.csv").exists() else []
+        koppeling = koppel_ploegen(spelers, _ploegen_van(job))
+        namen = {(t, s["nummer"]): s["naam"] for t, p in koppeling.items() if p
+                 for s in p["spelers"] if s.get("naam")}
+        return namen, {t: p["naam"] for t, p in koppeling.items() if p}
 
     def _ploegen_van(job: dict) -> list[dict]:
         return [p for p in (db.ploeg(i) for i in job["instellingen"].get("ploegen") or []) if p]
@@ -516,12 +532,7 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         def taak(voortgang, stop):
             # Namen en kleuren pas bij de start bepalen: dan tellen de laatste correcties mee.
             j = db.job(job_id) or job
-            spelers = pas_toe_op_spelers(lees_spelers(map_ / "spelers.csv"), lees_correcties(map_)) \
-                if (map_ / "spelers.csv").exists() else []
-            koppeling = koppel_ploegen(spelers, _ploegen_van(j))
-            namen = {(t, s["nummer"]): s["naam"] for t, p in koppeling.items() if p
-                     for s in p["spelers"] if s.get("naam")}
-            ploeg_namen = {t: p["naam"] for t, p in koppeling.items() if p}
+            namen, ploeg_namen = _namen(j, map_)
             kleuren = (j.get("samenvatting") or {}).get("team_kleuren") or {}
             return maak_video(bron, map_, kleuren, namen, ploeg_namen, voortgang, stop)
 
@@ -532,6 +543,9 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
     def video_opnieuw_stop(job_id: int):
         overlay.stop(job_id)
         return overlay.openbaar(job_id)
+
+    app.state.veld = registreer_veld(app, _job_map, _bronvideo,
+                                     lambda job_id, map_: _namen(db.job(job_id) or {}, map_)[0])
 
     def maak_selecties_uit_analyse(job_id: int) -> list[dict]:
         """Maakt twee ploegen met de gelezen rugnummers (namen nog leeg) en koppelt ze aan de analyse."""
