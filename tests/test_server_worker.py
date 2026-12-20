@@ -394,3 +394,17 @@ def test_lopende_analyse_stoppen(omgeving):
     job2 = client.post(f"/api/videos/{v['id']}/analyse", json={}).json()
     client.post(f"/api/jobs/{job2['id']}/stop")
     assert worker.ronde() is False
+
+
+def test_analyse_opnieuw_starten(omgeving):
+    client, app, gewekt, tmp = omgeving
+    v = client.post("/api/videos/upload", files={"bestand": ("wedstrijd.mp4", b"nep-video", "video/mp4")}).json()
+    p = client.post("/api/ploegen", json={"naam": "U17"}).json()
+    job = client.post(f"/api/videos/{v['id']}/analyse",
+                      json={"stap": 3, "model": "small", "start": 60, "eind": 120, "ploegen": [p["id"]]}).json()
+    client.post(f"/api/jobs/{job['id']}/stop")
+    nieuw = client.post(f"/api/jobs/{job['id']}/opnieuw").json()
+    assert nieuw["id"] != job["id"] and nieuw["status"] == "wachtrij" and nieuw["video_id"] == v["id"]
+    i = nieuw["instellingen"]
+    assert (i["stap"], i["model"], i["start"], i["eind"], i["ploegen"], i["opnieuw_van"]) == (3, "small", 60, 120, [p["id"]], job["id"])
+    assert client.post("/api/jobs/999/opnieuw").status_code == 404
