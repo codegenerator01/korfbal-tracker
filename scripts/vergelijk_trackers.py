@@ -25,14 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from korfbal_tracker.pipeline import Instellingen, maak_tracker  # noqa: E402
 
 
-def lees_kaders(pad: Path, max_beeld: int | None):
+def lees_kaders(pad: Path, max_beelden: int | None):
     per_beeld: dict[int, list] = defaultdict(list)
     with open(pad, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             if r["soort"] != "speler":
                 continue
             b = int(r["beeld"])
-            if max_beeld is not None and b > max_beeld:
+            if max_beelden is not None and per_beeld and b > min(per_beeld) + max_beelden:
                 continue
             per_beeld[b].append(([float(r[k]) for k in ("x1", "y1", "x2", "y2")], float(r["zekerheid"] or 0.9),
                                  r["team"]))
@@ -43,7 +43,9 @@ def speel_af(video: Path, per_beeld: dict, soort: str, fps_video: float, stap: i
     inst = Instellingen(tracker=soort)
     tracker, cmc = maak_tracker(inst, fps_video / stap)
     cap = cv2.VideoCapture(str(video))
-    huidig = -1
+    eerste = next(iter(per_beeld))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, eerste)  # analyse begint vaak midden in de video
+    huidig = eerste - 1
     frame = None
     tracks: dict[int, list] = defaultdict(list)
     begin = time.monotonic()
@@ -94,8 +96,8 @@ def main() -> None:
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     breedte = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
     cap.release()
-    max_beeld = int(a.max_minuten * 60 * fps) if a.max_minuten else None
-    per_beeld = lees_kaders(a.detecties, max_beeld)
+    max_beelden = int(a.max_minuten * 60 * fps) if a.max_minuten else None
+    per_beeld = lees_kaders(a.detecties, max_beelden)
     beelden = list(per_beeld)
     stap = Counter(np.diff(beelden)).most_common(1)[0][0] if len(beelden) > 1 else 1
     # Kaders in detecties.csv zijn in de coördinaten van de geanalyseerde video; die kan verkleind zijn.
