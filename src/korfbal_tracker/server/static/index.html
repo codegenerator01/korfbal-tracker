@@ -150,6 +150,8 @@ async function api(pad, opties = {}) {
 const openForms = new Set();
 const openSpelers = new Set();
 const spelerCache = {};
+const openActies = new Set();
+const actiesCache = {};
 let ploegenLijst = [];
 const openResultaten = new Set();
 const alleSpelers = new Set();
@@ -230,7 +232,7 @@ function resultaatBlok(j) {
   const s = j.samenvatting || {};
   const teams = s.tracks_per_team || {};
   const balPct = s.beelden_geanalyseerd ? Math.round(100 * s.beelden_met_bal / s.beelden_geanalyseerd) : 0;
-  return el("div", { class: "resultaat" },
+  return el("div", { class: "resultaat", id: `resultaat-${j.id}` },
     el("div", { class: "cijfers" },
       el("div", { class: "cijfer" }, el("b", {}, String(s.beelden_geanalyseerd ?? "-")), "beelden"),
       el("div", { class: "cijfer" }, el("b", {}, `${balPct}%`), "bal gezien"),
@@ -254,6 +256,7 @@ function resultaatBlok(j) {
       ] : []),
     ),
     s.rugnummers && s.rugnummers.spelers !== undefined ? spelersBlok(j) : null,
+    actiesBlok(j),
     videoOpnieuwBlok(j),
     el("div", {}, el("a", { href: `/veld?job=${j.id}` }, j.heeft_veld ? "Veld en bovenaanzicht bekijken" : "Veld kalibreren (veldlijnen, bovenaanzicht, publiek wegfilteren)")),
     videoNode(`/resultaten/${j.id}/analyse.mp4${j.video_opnieuw && j.video_opnieuw.klaar_op ? "?v=" + j.video_opnieuw.klaar_op : ""}`),
@@ -268,6 +271,54 @@ function resultaatBlok(j) {
 }
 
 const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+
+function actiesBlok(j) {
+  const open = openActies.has(j.id);
+  const knop = el("button", { class: "licht", title: "Geschat uit bal en korf; klik een schot aan om het in de video na te kijken", onclick: async () => {
+    if (open) { openActies.delete(j.id); verversJobs(); return; }
+    try { actiesCache[j.id] = await api(`/api/jobs/${j.id}/acties`); openActies.add(j.id); verversJobs(); }
+    catch (err) { alert("Schoten laden mislukt: " + err.message); }
+  } }, open ? "Verberg schoten en goals" : "Schoten, goals en assists");
+  const d = actiesCache[j.id];
+  if (!open || !d) return el("div", { style: "margin-top:8px" }, knop);
+  const kleuren = (j.samenvatting && j.samenvatting.team_kleuren) || {};
+  const stip = (t) => kleuren[t] ? el("span", { class: "stip", style: `background:${kleuren[t]}` }) : null;
+  const ploeg = (t) => (d.ploegen && d.ploegen[t]) || `Team ${t}`;
+  const wie = (p) => {
+    if (!p) return el("span", { class: "stil" }, "–");
+    const tekst = p.naam ? `${p.naam} (${p.rugnummer})` : p.rugnummer !== null ? `nr ${p.rugnummer}` : `speler ${p.speler ?? "?"} (geen nummer)`;
+    return el("span", {}, stip(p.team), tekst);
+  };
+  const begin = Number((j.instellingen && j.instellingen.start) || 0);
+  const kijk = (s) => {
+    const v = document.querySelector(`#resultaat-${j.id} video`);
+    if (!v) return;
+    v.currentTime = Math.max(0, s.tijd_s - begin - 3);  // 3 s ervoor, zodat je de aanloop ziet
+    v.play().catch(() => {});
+    v.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  if (!d.heeft_korf) return el("div", { style: "margin-top:8px" }, knop, el("div", { class: "stil" }, "Deze analyse heeft geen korven gevonden. Schoten zoeken kan alleen met een model dat de korf kent (Eigen model trainen)."));
+  const pt = d.per_team || {};
+  const kop = el("div", { class: "cijfers" },
+    ...["A", "B"].map((t) => el("div", { class: "cijfer" }, el("b", {}, `${pt[t]?.goals ?? 0} / ${pt[t]?.schoten ?? 0}`), stip(t), `${ploeg(t)}: goals / schoten`)));
+  const schoten = el("table", {},
+    el("tr", {}, el("th", {}, "tijd"), el("th", {}, ""), el("th", {}, "schutter"), el("th", {}, "assist"), el("th", {}, "")),
+    ...d.schoten.map((s) => el("tr", {},
+      el("td", { class: "mid" }, mmss(s.tijd_s)),
+      el("td", { class: "mid" }, s.goal ? el("b", {}, "GOAL") : "schot"),
+      el("td", { class: "mid" }, wie(s.schutter)),
+      el("td", { class: "mid" }, s.goal ? wie(s.assist) : ""),
+      el("td", { class: "mid" }, el("button", { class: "licht", style: "padding:2px 8px", onclick: () => kijk(s) }, "▶ bekijk")))));
+  const spelers = el("table", {},
+    el("tr", {}, el("th", {}, "speler"), el("th", {}, "goals"), el("th", {}, "schoten"), el("th", {}, "assists")),
+    ...d.per_speler.filter((p) => p.team === "A" || p.team === "B").map((p) => el("tr", {},
+      el("td", { class: "mid" }, wie(p)), el("td", { class: "mid" }, String(p.goals)),
+      el("td", { class: "mid" }, String(p.schoten)), el("td", { class: "mid" }, String(p.assists)))));
+  return el("div", { style: "margin-top:8px" }, knop,
+    el("p", { class: "stil" }, "Geschat: schot = bal boven de korf, goal = bal daarna recht onder de korf. Klik ▶ om na te kijken. Een speler corrigeren (nummer/team) telt hier direct mee."),
+    kop, d.schoten.length ? schoten : el("div", { class: "stil" }, "Geen schoten gevonden."),
+    d.per_speler.length ? el("h4", {}, "Per speler") : null, d.per_speler.length ? spelers : null);
+}
 
 function videoOpnieuwBlok(j) {
   const st = j.video_opnieuw;
@@ -516,7 +567,7 @@ async function verversJobs() {
   const nieuwe = new Map();
   const lijst = jobs.map((j, i) => {
     const sig = JSON.stringify([j.status, j.status === "bezig" ? null : [j.stap, j.fout, j.samenvatting ? 1 : 0],
-      j.video_opnieuw && j.video_opnieuw.status, j.heeft_origineel, openResultaten.has(j.id), openSpelers.has(j.id),
+      j.video_opnieuw && j.video_opnieuw.status, j.heeft_origineel, openResultaten.has(j.id), openSpelers.has(j.id), openActies.has(j.id),
       alleSpelers.has(j.id), videoTitels[j.video_id] || null]);
     const oud = jobBlokken.get(j.id);
     let blok;

@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from .config import Config
 from .db import Database
 from .annotaties import KLASSEN, exporteer_coco, haal_beelden, kies_beelden, voorinvulling
-from .overlay import (OverlayMaker, foto, lees_correcties, maak_video, pas_toe_op_spelers, schrijf_correcties,
+from .overlay import (Identiteit, OverlayMaker, foto, lees_correcties, maak_video, pas_toe_op_spelers, schrijf_correcties,
                       zet_correctie)
 from .selectie import koppel_ploegen, lees_spelers, spelers_met_namen, stel_selecties_voor
 from .veld_api import registreer as registreer_veld
@@ -469,6 +469,39 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         namen = {(t, s["nummer"]): s["naam"] for t, p in koppeling.items() if p
                  for s in p["spelers"] if s.get("naam")}
         return namen, {t: p["naam"] for t, p in koppeling.items() if p}
+
+    @app.get("/api/jobs/{job_id}/acties")
+    def job_acties(job_id: int):
+        """Schoten, goals en assists, uitgerekend uit de csv's met de correcties erin."""
+        from ..acties import vind_acties
+
+        job, map_ = _job_map(job_id)
+        fps = (job.get("samenvatting") or {}).get("fps") or 25.0
+        if not (map_ / "balbezit.csv").exists():
+            raise HTTPException(404, "Deze analyse heeft geen balbezit")
+        heeft_korf = (map_ / "korven.csv").exists() and (map_ / "korven.csv").stat().st_size > 80
+        c = lees_correcties(map_)
+        veld = lees_veld(map_) or {}  # wie buiten het veld staat (publiek, bank) telt niet mee
+        uit = vind_acties(map_, fps, Identiteit(c, veld.get("buiten_tracks", ()), veld.get("buiten_spelers", ())))
+        # Namen: welke ploeg droeg welke kleur, en wie heeft welk nummer.
+        koppeling: dict = {}
+        if (map_ / "spelers.csv").exists():
+            spelers = pas_toe_op_spelers(lees_spelers(map_ / "spelers.csv"), c, _buiten_veld(map_))
+            koppeling = koppel_ploegen(spelers, _ploegen_van(job))
+        namen = {t: ({s["nummer"]: s["naam"] for s in p["spelers"]} if p else {}) for t, p in koppeling.items()}
+
+        def met_naam(p: dict | None) -> dict | None:
+            if p is None:
+                return None
+            return dict(p, naam=namen.get(p["team"], {}).get(p["rugnummer"]) or None)
+
+        for s in uit["schoten"]:
+            s["schutter"], s["assist"] = met_naam(s["schutter"]), met_naam(s["assist"])
+        uit["per_speler"] = [met_naam(p) for p in uit["per_speler"]]
+        uit["ploegen"] = {t: (p["naam"] if p else None) for t, p in koppeling.items()}
+        uit["fps"] = fps
+        uit["heeft_korf"] = heeft_korf
+        return uit
 
     def _ploegen_van(job: dict) -> list[dict]:
         return [p for p in (db.ploeg(i) for i in job["instellingen"].get("ploegen") or []) if p]
