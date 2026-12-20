@@ -79,6 +79,7 @@ class TeamIndeler:
         self._grens: float = np.inf
         self._cluster_team: dict[int, int] = {}
         self._kleuren: list[tuple[int, int, int]] = []
+        self._kleurloos_regel = False
 
     @property
     def is_getraind(self) -> bool:
@@ -114,6 +115,11 @@ class TeamIndeler:
                 dichtst = groot if np.linalg.norm(c[klein] - c[groot]) <= np.linalg.norm(c[klein] - c[middel]) else middel
                 self._kmeans = drie
                 self._cluster_team = {groot: 0, middel: 1, klein: 0 if dichtst == groot else 1}
+        # De kleurloos-regel per uitsnede alleen als beide teams echt een kleur hebben (geen
+        # team in wit of grijs speelt).
+        team_kleur = [np.linalg.norm(np.median(kenmerken[np.isin(self._kmeans.labels_, [c for c, t in
+                      self._cluster_team.items() if t == team]), :2], axis=0) - 128.0 / 255.0) for team in (0, 1)]
+        self._kleurloos_regel = min(team_kleur) > 0.08
         afstand = self._kmeans.transform(x)
         clusters = [c for c, t in self._cluster_team.items() if t != ONBEKEND]
         bij_team = np.isin(afstand.argmin(axis=1), clusters)
@@ -126,15 +132,17 @@ class TeamIndeler:
         for team in (0, 1):
             ab = np.median(kenmerken[np.isin(self._kmeans.labels_, [c for c, t in self._cluster_team.items()
                                                                        if t == team]), :2], axis=0)
-            lab = np.array([[[150, *np.clip(ab * 255.0, 0, 255)]]], dtype=np.uint8)
+            # Kleur versterken: een rood-zwart shirt heeft gemiddeld maar weinig kleur (zalm).
+            ab = 128.0 / 255.0 + 1.8 * (ab - 128.0 / 255.0)
+            lab = np.array([[[130, *np.clip(ab * 255.0, 0, 255)]]], dtype=np.uint8)
             self._kleuren.append(tuple(int(v) for v in cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)[0, 0]))
 
     def _kies_rest(self, drie: KMeans, kenmerken: np.ndarray) -> int | None:
         """Welke van de drie groepen is geen team? De groep zonder shirtkleur (grijs/wit/zwart:
         scheidsrechter), als die duidelijk kleurlozer of witter is dan de andere twee.
 
-        Op echte beelden is de scheidsrechter vaak maar voor 10-20% "wit" (schaduw, grijs shirt),
-        maar hij heeft nauwelijks verzadigde pixels: dan valt zijn a*/b* op neutraal grijs.
+        Gemeten op echte beelden: scheidsrechter a*/b* 14-15 Lab-eenheden van neutraal en 12-15%
+        wit; rood-zwart 24-27 en hooguit 1% wit; oranje 48.
         None: geen duidelijke groep zonder kleur.
         """
         labels = drie.labels_
@@ -145,7 +153,7 @@ class TeamIndeler:
         wit = np.array([kenmerken[labels == c, WIT].mean() if groottes[c] else 0.0 for c in range(3)])
         kleurloos = int(kleur.argmin())
         andere = [c for c in range(3) if c != kleurloos]
-        if kleur[kleurloos] < 0.5 * min(kleur[andere]) and kleur[kleurloos] < 0.04:
+        if kleur[kleurloos] < 0.65 * min(kleur[andere]) and kleur[kleurloos] < 0.075:
             return kleurloos
         witste = int(wit.argmax())
         andere = [c for c in range(3) if c != witste]
@@ -165,6 +173,12 @@ class TeamIndeler:
         for cluster, team in self._cluster_team.items():
             teams[dichtstbij == cluster] = team
         teams[afstanden.min(axis=1) > self._grens] = ONBEKEND
+        if self._kleurloos_regel:
+            # Los van de groepen: een uitsnede met wit en bijna zonder kleur is geen speler van
+            # een gekleurd team. K-means legde de grens soms dwars door de scheidsrechter heen.
+            ruw = self._schaler.inverse_transform(x)
+            kleur = np.linalg.norm(ruw[:, :2] - 128.0 / 255.0, axis=1)
+            teams[(ruw[:, WIT] > 0.08) & (kleur < 0.07)] = ONBEKEND
         return teams
 
     def team_kleuren_bgr(self) -> list[tuple[int, int, int]]:
