@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veld · Korfbal tracker</title>
+<style>
+  :root { --bg:#f6f7f4; --kaart:#fff; --tekst:#1d2421; --stil:#66706b; --lijn:#dfe3df; --accent:#1f7a4d; --fout:#b3261e; --geel:#f2c200; --veld:#2f6f9f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141816; --kaart:#1c211e; --tekst:#e7ece9; --stil:#9aa59f; --lijn:#2d3430; --accent:#4cc08a; --fout:#ff8a80; --veld:#24506f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--tekst); }
+  header { display:flex; align-items:center; gap:16px; padding:16px 24px; border-bottom:1px solid var(--lijn); flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  main { max-width:1400px; margin:0 auto; padding:24px; display:grid; gap:24px; }
+  .kaart { background:var(--kaart); border:1px solid var(--lijn); border-radius:10px; padding:16px 20px; }
+  .stil { color:var(--stil); font-size:13px; }
+  .fout { color:var(--fout); }
+  input, select, button { font:inherit; padding:6px 10px; border-radius:7px; border:1px solid var(--lijn); background:var(--kaart); color:var(--tekst); }
+  input.kort { width:72px; }
+  button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  button.licht { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .rij { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .twee { display:grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1.2fr); gap:20px; align-items:start; }
+  @media (max-width: 900px) { .twee { grid-template-columns: 1fr; } }
+  .beeld { position:relative; width:100%; background:#000; border-radius:8px; overflow:hidden; }
+  .beeld img, .beeld video { display:block; width:100%; }
+  .beeld canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #kal-canvas { cursor:crosshair; }
+  input[type=range] { width:100%; padding:0; }
+  .punten { display:grid; gap:2px; max-height:430px; overflow:auto; }
+  .punt { display:flex; justify-content:space-between; gap:8px; padding:4px 8px; border-radius:6px; cursor:pointer; font-size:14px; }
+  .punt:hover { background:var(--lijn); }
+  .punt.gekozen { outline:2px solid var(--geel); }
+  .punt .stil { white-space:nowrap; }
+  .cijfers { display:flex; gap:24px; flex-wrap:wrap; margin-top:8px; }
+  .cijfer b { display:block; font-size:20px; }
+  .balk { height:6px; background:var(--lijn); border-radius:3px; overflow:hidden; width:220px; }
+  .balk > div { height:100%; background:var(--accent); }
+  canvas.schema { width:100%; border-radius:8px; background:var(--veld); display:block; }
+  .legenda span { display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
+  .legenda i { width:10px; height:10px; border-radius:50%; display:inline-block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Veld</h1>
+  <a href="/">← terug naar de analyses</a>
+  <span class="stil" id="kop"></span>
+</header>
+<main>
+  <section class="kaart">
+    <h2>1. Veld kalibreren</h2>
+    <p class="stil">Kies rechts een veldpunt en klik in het beeld waar dat punt op de vloer ligt. Minstens 4 punten die niet op één lijn liggen, liefst verspreid (bijvoorbeeld twee hoeken, de middenlijn en de voet van een korfpaal). Je mag punten in verschillende beelden zetten: de app rekent ze om via de camerabeweging. Zodra een beeld 4 punten heeft, zie je de veldlijnen in het <b style="color:var(--geel)">geel</b>; na "Veld volgen" zie je in elk beeld in het <b>wit</b> waar de app het veld verwacht.</p>
+    <div class="twee">
+      <div>
+        <div class="beeld" id="kal-beeld"><img id="kal-img" alt=""><canvas id="kal-canvas"></canvas></div>
+        <div class="rij" style="margin-top:8px">
+          <button class="licht" data-sprong="-10">−10 s</button>
+          <button class="licht" data-sprong="-1">−1 s</button>
+          <input type="range" id="kal-schuif" style="flex:1; min-width:200px">
+          <button class="licht" data-sprong="1">+1 s</button>
+          <button class="licht" data-sprong="10">+10 s</button>
+          <span id="kal-tijd" class="stil" style="min-width:110px"></span>
+        </div>
+        <div class="stil" id="kal-beeldinfo"></div>
+      </div>
+      <div>
+        <canvas class="schema" id="kal-schema"></canvas>
+        <p class="stil" style="margin:6px 0">Gekozen punt: <b id="kal-gekozen">–</b></p>
+        <div class="punten" id="kal-punten"></div>
+        <div class="rij" style="margin-top:10px">
+          <label class="stil">Lengte <input class="kort" type="number" id="kal-lengte" step="0.5" min="10"></label>
+          <label class="stil">Breedte <input class="kort" type="number" id="kal-breedte" step="0.5" min="5"></label>
+          <label class="stil" title="Zoveel meter buiten de lijnen telt nog als 'in het veld' (spelers lopen even uit)">Marge <input class="kort" type="number" id="kal-marge" step="0.5" min="0"></label>
+        </div>
+        <div class="rij" style="margin-top:10px">
+          <button id="kal-opslaan">Opslaan en veld volgen</button>
+          <button class="licht" id="kal-stop" hidden>Stoppen</button>
+        </div>
+        <div id="kal-status" class="stil" style="margin-top:6px"></div>
+      </div>
+    </div>
+    <div id="kal-uitkomst"></div>
+  </section>
+
+  <section class="kaart" id="kijk">
+    <h2>2. Video met veldlijnen en bovenaanzicht</h2>
+    <p class="stil" id="kijk-uitleg">Kalibreer eerst het veld en laat het volgen.</p>
+    <div class="twee" id="kijk-inhoud" hidden>
+      <div>
+        <div class="beeld"><video id="kijk-video" controls muted playsinline preload="metadata"></video><canvas id="kijk-canvas" style="pointer-events:none"></canvas></div>
+        <div class="rij stil" style="margin-top:6px">
+          <label><input type="checkbox" id="kijk-lijnen" checked> veldlijnen</label>
+          <label><input type="checkbox" id="kijk-buiten"> ook wie buiten het veld staat</label>
+        </div>
+      </div>
+      <div>
+        <canvas class="schema" id="kijk-schema"></canvas>
+        <div class="legenda stil" id="kijk-legenda" style="margin-top:6px"></div>
+        <p class="stil">Elke stip is een speler op het veld, op de plek van zijn voeten. Wie buiten de lijnen staat (publiek, bank, coach) valt weg; zet hierboven het vinkje aan om die als grijze kruisjes te zien.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const jobId = Number(new URLSearchParams(location.search).get("job"));
+const $ = (id) => document.getElementById(id);
+let info = null;            // /api/jobs/{id}/veld
+let punten = [];            // [{beeld, naam, x, y}]
+let gekozen = null;         // naam van het gekozen veldpunt
+let huidigNr = 0;           // beeldnummer in het kalibratiebeeld
+let stand = null;           // veld → beeld volgens het gevolgde veld (voor dit beeld)
+let voorbeeld = {};         // per beeld: homografie uit alleen de eigen punten
+
+async function api(pad, opties = {}) {
+  const r = await fetch(pad, opties);
+  if (!r.ok) {
+    let tekst = r.statusText;
+    try { tekst = (await r.json()).detail || tekst; } catch (e) {}
+    throw new Error(tekst);
+  }
+  return r.json();
+}
+const json = (data) => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+// ---------- meetkunde ----------
+function pas(h, x, y) { // 3x3 (rij voor rij) op een punt; geeft [x, y, w]
+  const w = h[6] * x + h[7] * y + h[8];
+  return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w, w];
+}
+function inverse(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
+function verfijn(lijn) { // lange lijnen in stukjes van ~1 m, dan blijft perspectief goed
+  const uit = [];
+  for (let k = 0; k < lijn.length - 1; k++) {
+    const [a, b] = [lijn[k], lijn[k + 1]];
+    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])));
+    for (let t = 0; t < n; t++) uit.push([a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n]);
+  }
+  uit.push(lijn[lijn.length - 1]);
+  return uit;
+}
+// Veldlijnen tekenen met g: veld → pixel (bron). Punten achter de camera (w <= 0) slaan we over.
+function tekenLijnen(ctx, g, schaal, kleur, dikte) {
+  ctx.strokeStyle = kleur; ctx.lineWidth = dikte; ctx.lineJoin = "round";
+  for (const lijn of info.model.lijnen) {
+    ctx.beginPath();
+    let pen = false;
+    for (const [x, y] of verfijn(lijn)) {
+      const [u, v, w] = pas(g, x, y);
+      if (w <= 0 || !isFinite(u) || Math.abs(u) > 1e5 || Math.abs(v) > 1e5) { pen = false; continue; }
+      if (pen) ctx.lineTo(u * schaal, v * schaal); else ctx.moveTo(u * schaal, v * schaal);
+      pen = true;
+    }
+    ctx.stroke();
+  }
+}
+// Een homografie pixel → veld omdraaien, met het teken zo dat het midden van het beeld w > 0 heeft.
+function naarBeeld(h) {
+  let g = inverse(h);
+  const [mx, my] = pas(h, info.bron.breedte / 2, info.bron.hoogte / 2);
+  if (pas(g, mx, my)[2] < 0) g = g.map((v) => -v);
+  return g;
+}
+
+// ---------- veldschema ----------
+function schemaMaat(canvas) {
+  const m = info.model, rand = 2.5;
+  const breedte = canvas.clientWidth || 300;
+  const schaal = breedte / (m.lengte + 2 * rand);
+  canvas.width = breedte * devicePixelRatio;
+  canvas.height = (m.breedte + 2 * rand) * schaal * devicePixelRatio;
+  canvas.style.height = `${(m.breedte + 2 * rand) * schaal}px`;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  return { ctx, naar: (x, y) => [(x + rand) * schaal, (y + rand) * schaal], terug: (u, v) => [u / schaal - rand, v / schaal - rand], schaal };
+}
+function tekenVeld(ctx, naar) {
+  ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1.5;
+  for (const lijn of info.model.lijnen) {
+    ctx.beginPath();
+    lijn.forEach(([x, y], k) => { const [u, v] = naar(x, y); k ? ctx.lineTo(u, v) : ctx.moveTo(u, v); });
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#ff9800";
+  for (const [x, y] of info.model.korven) { const [u, v] = naar(x, y); ctx.beginPath(); ctx.arc(u, v, 4, 0, 7); ctx.fill(); }
+  ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.font = "11px system-ui";
+  const [u0, v0] = naar(info.model.lengte / 2, info.model.breedte);
+  ctx.textAlign = "center"; ctx.fillText("camera-kant", u0, v0 + 14);
+}
+
+// ---------- kalibreren ----------
+function bronNaarScherm() { // schaal van bronpixels naar het getoonde beeld
+  return $("kal-canvas").clientWidth / info.bron.breedte;
+}
+function tekenKalibratie() {
+  const c = $("kal-canvas");
+  c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio;
+  const ctx = c.getContext("2d");
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  const s = bronNaarScherm();
+  if (stand) tekenLijnen(ctx, stand, s, "rgba(255,255,255,.85)", 2);
+  const vb = voorbeeld[String(huidigNr)];
+  if (vb && vb.h) tekenLijnen(ctx, naarBeeld(vb.h), s, "rgba(242,194,0,.95)", 2);
+  const hier = punten.filter((p) => p.beeld === huidigNr);
+  for (const p of hier) {
+    const [u, v] = [p.x * s, p.y * s];
+    ctx.fillStyle = p.naam === gekozen ? "#f2c200" : "#ff3b30";
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(u, v, 5, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.font = "12px system-ui"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.lineWidth = 3;
+    const label = info.model.punten[p.naam] ? info.model.punten[p.naam].omschrijving : p.naam;
+    ctx.strokeText(label, u + 8, v - 6); ctx.fillText(label, u + 8, v - 6);
+  }
+  tekenKalSchema();
+}
+function tekenKalSchema() {
+  const { ctx, naar } = schemaMaat($("kal-schema"));
+  tekenVeld(ctx, naar);
+  for (const [naam, p] of Object.entries(info.model.punten)) {
+    const [u, v] = naar(p.x, p.y);
+    const gezet = punten.some((q) => q.naam === naam);
+    ctx.fillStyle = naam === gekozen ? "#f2c200" : gezet ? "#4cc08a" : "rgba(255,255,255,.35)";
+    ctx.beginPath(); ctx.arc(u, v, naam === gekozen ? 7 : 5, 0, 7); ctx.fill();
+  }
+}
+function lijstPunten() {
+  const fouten = (info.veld && info.veld.fouten) || [];
+  const opgeslagen = info.kalibratie.punten || [];
+  $("kal-punten").replaceChildren(...Object.entries(info.model.punten).map(([naam, p]) => {
+    const bij = punten.filter((q) => q.naam === naam);
+    const rij = document.createElement("div");
+    rij.className = "punt" + (naam === gekozen ? " gekozen" : "");
+    const status = bij.length ? bij.map((q) => {
+      const i = opgeslagen.findIndex((o) => o.naam === q.naam && o.beeld === q.beeld);
+      const f = i >= 0 && fouten[i] != null ? ` (${fouten[i]} m)` : "";
+      return `${mmss(q.beeld / info.fps)}${f}`;
+    }).join(", ") : "–";
+    rij.innerHTML = `<span>${p.omschrijving}</span><span class="stil">${status}</span>`;
+    rij.onclick = () => { gekozen = naam; $("kal-gekozen").textContent = p.omschrijving; lijstPunten(); tekenKalibratie(); };
+    if (bij.some((q) => q.beeld === huidigNr)) {
+      const weg = document.createElement("button");
+      weg.className = "licht"; weg.textContent = "wis"; weg.style.padding = "0 6px";
+      weg.title = "Dit punt in dit beeld weghalen";
+      weg.onclick = (e) => { e.stopPropagation(); punten = punten.filter((q) => !(q.naam === naam && q.beeld === huidigNr)); bewaarLokaal(); };
+      rij.lastChild.append(" ", weg);
+    }
+    return rij;
+  }));
+}
+function volgendeOpen() { // na het plaatsen meteen door naar een punt dat nog niet staat
+  const namen = Object.keys(info.model.punten);
+  const start = namen.indexOf(gekozen);
+  for (let k = 1; k <= namen.length; k++) {
+    const n = namen[(start + k) % namen.length];
+    if (!punten.some((q) => q.naam === n)) return n;
+  }
+  return gekozen;
+}
+let opslaanTimer = null;
+function bewaarLokaal() {
+  lijstPunten(); tekenKalibratie();
+  clearTimeout(opslaanTimer);
+  opslaanTimer = setTimeout(slaOp, 400); // direct bewaren: dan zie je de gele lijnen meteen
+}
+async function slaOp() {
+  try {
+    const r = await api(`/api/jobs/${jobId}/veld/kalibratie`, { method: "PUT", ...json({
+      lengte: Number($("kal-lengte").value) || 40, breedte: Number($("kal-breedte").value) || 20,
+      marge: Number($("kal-marge").value) || 0, punten }) });
+    info.kalibratie = r.kalibratie; info.model = r.model; voorbeeld = r.voorbeeld;
+    const vb = voorbeeld[String(huidigNr)];
+    $("kal-beeldinfo").textContent = beeldInfo() + (vb && vb.fout ? ` · ${vb.fout}` : vb && vb.fouten ? ` · afwijking punten in dit beeld: ${vb.fouten.join(", ")} m` : "");
+    lijstPunten(); tekenKalibratie();
+  } catch (e) { $("kal-status").innerHTML = `<span class="fout">Opslaan mislukt: ${e.message}</span>`; }
+}
+function beeldInfo() {
+  const n = punten.filter((p) => p.beeld === huidigNr).length;
+  let t = `${n} punt${n === 1 ? "" : "en"} in dit beeld`;
+  if (stand === null && info.veld) t += " · deze camera is nog niet gekalibreerd";
+  return t;
+}
+async function laadBeeld(nr) {
+  const b = info.beelden;
+  nr = Math.min(b.laatste, Math.max(b.eerste, b.eerste + Math.round((nr - b.eerste) / b.stap) * b.stap));
+  huidigNr = nr;
+  $("kal-schuif").value = nr;
+  $("kal-tijd").textContent = `${mmss(nr / info.fps)} · beeld ${nr}`;
+  const img = $("kal-img");
+  await new Promise((ok) => { img.onload = ok; img.onerror = ok; img.src = `/api/jobs/${jobId}/veld/beeld/${nr}.jpg`; });
+  stand = null;
+  if (info.veld) {
+    try { const st = await api(`/api/jobs/${jobId}/veld/stand/${nr}`); stand = st.veld_naar_beeld; } catch (e) {}
+  }
+  $("kal-beeldinfo").textContent = beeldInfo();
+  lijstPunten(); tekenKalibratie();
+}
+$("kal-canvas").addEventListener("click", (e) => {
+  if (!gekozen) { alert("Kies eerst rechts welk veldpunt je aanklikt."); return; }
+  const r = e.target.getBoundingClientRect(), s = bronNaarScherm();
+  const x = (e.clientX - r.left) / s, y = (e.clientY - r.top) / s;
+  punten = punten.filter((q) => !(q.naam === gekozen && q.beeld === huidigNr));
+  punten.push({ beeld: huidigNr, naam: gekozen, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
+  gekozen = volgendeOpen();
+  $("kal-gekozen").textContent = info.model.punten[gekozen].omschrijving;
+  bewaarLokaal();
+});
+$("kal-schema").addEventListener("click", (e) => {
+  const { terug } = schemaMaat($("kal-schema"));
+  const r = e.target.getBoundingClientRect();
+  const [x, y] = terug(e.clientX - r.left, e.clientY - r.top);
+  let beste = null, afst = 2.5;
+  for (const [naam, p] of Object.entries(info.model.punten)) {
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < afst) { afst = d; beste = naam; }
+  }
+  if (beste) { gekozen = beste; $("kal-gekozen").textContent = info.model.punten[beste].omschrijving; lijstPunten(); tekenKalibratie(); }
+});
+$("kal-schuif").addEventListener("change", (e) => laadBeeld(Number(e.target.value)));
+document.querySelectorAll("[data-sprong]").forEach((b) => b.onclick = () => laadBeeld(huidigNr + Number(b.dataset.sprong) * info.fps));
+for (const id of ["kal-lengte", "kal-breedte", "kal-marge"]) $(id).addEventListener("change", bewaarLokaal);
+
+$("kal-opslaan").onclick = async () => {
+  clearTimeout(opslaanTimer);
+  await slaOp();
+  try {
+    await api(`/api/jobs/${jobId}/veld/volgen`, { method: "POST", ...json({ opnieuw_camera: false }) });
+    volgStatus();
+  } catch (e) { $("kal-status").innerHTML = `<span class="fout">${e.message}</span>`; }
+};
+$("kal-stop").onclick = () => api(`/api/jobs/${jobId}/veld/stop`, { method: "POST" });
+
+let statusTimer = null;
+async function volgStatus() {
+  clearTimeout(statusTimer);
+  const nieuw = await api(`/api/jobs/${jobId}/veld`);
+  const st = nieuw.status;
+  const bezig = st && (st.status === "wachtrij" || st.status === "bezig");
+  $("kal-opslaan").disabled = bezig; $("kal-stop").hidden = !bezig;
+  if (bezig) {
+    const wat = nieuw.camera ? "spelers op het veld zetten" : "camera volgen (eenmalig, duurt even)";
+    $("kal-status").innerHTML = `${wat} · ${Math.round(100 * (st.voortgang || 0))}% <div class="balk"><div style="width:${100 * (st.voortgang || 0)}%"></div></div>`;
+    statusTimer = setTimeout(volgStatus, 2000);
+    return;
+  }
+  if (st && st.status === "fout") $("kal-status").innerHTML = `<span class="fout">${st.fout === "gestopt" ? "Gestopt" : "Mislukt: " + st.fout}</span>`;
+  else if (st && st.status === "klaar") $("kal-status").textContent = `Klaar in ${mmss(st.duur_s || 0)}.`;
+  const hadVeld = !!info.veld;
+  info = nieuw;
+  toonUitkomst();
+  if (st && st.status === "klaar") { await laadBeeld(huidigNr); startKijken(true); }
+  else if (!hadVeld && info.veld) startKijken(true);
+}
+function toonUitkomst() {
+  const v = info.veld;
+  if (!v) { $("kal-uitkomst").replaceChildren(); return; }
+  const cam = v.camera || {};
+  const cijfer = (b, t, titel) => `<div class="cijfer" title="${titel || ""}"><b>${b}</b>${t}</div>`;
+  const delen = [
+    cijfer(v.gemiddelde_fout_m != null ? `${v.gemiddelde_fout_m} m` : "–", "gemiddelde afwijking punten", "Hoe ver de aangeklikte punten van het berekende veld af liggen. Onder 0,5 m is goed; boven 1 m staat er waarschijnlijk een punt verkeerd."),
+    cijfer(`${v.camera_zeker_procent}%`, "beelden camera gevolgd"),
+    cijfer(`${v.buiten_spelers.length}`, "spelers buiten veld weggefilterd", "Publiek, bank, coach: die staan minder dan de helft van de tijd binnen de lijnen."),
+  ];
+  if (v.cameras > 1) delen.push(cijfer(`${v.cameras_gekalibreerd.length} / ${v.cameras}`, "camera's gekalibreerd", `De video wisselt tussen camera's. Zet ook punten in beelden van de andere camera's (nu ${v.procent_beelden_gekalibreerd}% van de beelden).`));
+  const precies4 = (v.fouten || []).length === 4;
+  $("kal-uitkomst").innerHTML = `<div class="cijfers">${delen.join("")}</div>` +
+    (precies4 ? `<p class="stil">Met precies 4 punten past het veld altijd "perfect", dus de afwijking zegt dan niets. Zet er een of twee extra punten bij als controle.</p>` : "") +
+    (cam.brandpunt ? `<p class="stil">Camera: ${cam.gemeten} standen gemeten, ${cam.sleutelbeelden} sleutelbeelden${cam.vaste_overlay ? ", vaste tekst (scorebord) genegeerd" : ""}. Kloppen de witte lijnen ergens niet, zet dan in dat beeld nog een paar punten en klik opnieuw op "Opslaan en veld volgen".</p>` : "");
+}
+
+// ---------- kijken: video met lijnen + bovenaanzicht ----------
+let tijdlijn = new Map(), namen = {}, geladen = new Set(), kijkGestart = false;
+const BLOK = 600; // beelden per verzoek
+const kleur = (team) => team === "?" ? "#a0a0a0" : (info.team_kleuren[team] || (team === "A" ? "#dc3c3c" : "#2878dc"));
+function startKijken(vernieuw) {
+  if (!info.veld) return;
+  $("kijk-uitleg").hidden = true; $("kijk-inhoud").hidden = false;
+  if (vernieuw) { tijdlijn = new Map(); geladen = new Set(); }
+  const v = $("kijk-video");
+  if (!kijkGestart) {
+    v.src = `/resultaten/${jobId}/analyse.mp4`;
+    kijkGestart = true;
+    const lus = () => { tekenKijk(); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(lus); };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(lus);
+    v.addEventListener("timeupdate", tekenKijk);
+    v.addEventListener("seeked", tekenKijk);
+    v.addEventListener("loadeddata", tekenKijk);
+    $("kijk-lijnen").onchange = tekenKijk; $("kijk-buiten").onchange = tekenKijk;
+    window.addEventListener("resize", () => { tekenKijk(); tekenKalibratie(); });
+  }
+  $("kijk-legenda").innerHTML = ["A", "B", "?"].map((t) => `<span><i style="background:${kleur(t)}"></i>${t === "?" ? "geen team" : "team " + t}</span>`).join("");
+  tekenKijk();
+}
+function huidigBeeld() {
+  const v = $("kijk-video"), b = info.beelden;
+  if (!v.duration) return b.eerste;
+  const i = Math.min(b.aantal - 1, Math.max(0, Math.floor(v.currentTime / v.duration * b.aantal)));
+  return b.eerste + i * b.stap;
+}
+async function laadBlok(nr) {
+  const b = info.beelden;
+  const blok = Math.floor((nr - b.eerste) / (BLOK * b.stap));
+  if (geladen.has(blok) || blok < 0) return;
+  geladen.add(blok);
+  const van = b.eerste + blok * BLOK * b.stap, tot = van + BLOK * b.stap - 1;
+  try {
+    const r = await api(`/api/jobs/${jobId}/veld/tijdlijn?van=${van}&tot=${tot}`);
+    for (const x of r.beelden) tijdlijn.set(x.nr, x);
+    Object.assign(namen, r.namen);
+    tekenKijk();
+  } catch (e) { geladen.delete(blok); }
+}
+function tekenKijk() {
+  if (!info || !info.veld) return;
+  const v = $("kijk-video"), nr = huidigBeeld(), b = info.beelden;
+  laadBlok(nr); laadBlok(nr + BLOK * b.stap / 2);
+  const x = tijdlijn.get(nr);
+  const c = $("kijk-canvas");
+  c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio;
+  const ctx = c.getContext("2d");
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  if (x && x.g && $("kijk-lijnen").checked) tekenLijnen(ctx, x.g, c.clientWidth / info.bron.breedte, "rgba(255,255,255,.8)", 2);
+
+  const { ctx: s, naar, schaal } = schemaMaat($("kijk-schema"));
+  tekenVeld(s, naar);
+  if (!x) { s.fillStyle = "#fff"; s.font = "13px system-ui"; s.fillText("laden…", 12, 20); return; }
+  if (!x.g) { s.fillStyle = "#fff"; s.font = "13px system-ui"; s.textAlign = "left"; s.fillText("deze camera is niet gekalibreerd", 12, 20); }
+  const buiten = $("kijk-buiten").checked;
+  for (const [track, speler, team, nummer, px, py, binnen] of x.s) {
+    const [u, w] = naar(px, py);
+    if (team === "x") {
+      if (!buiten) continue;
+      s.strokeStyle = "rgba(200,200,200,.8)"; s.lineWidth = 1.5;
+      s.beginPath(); s.moveTo(u - 4, w - 4); s.lineTo(u + 4, w + 4); s.moveTo(u + 4, w - 4); s.lineTo(u - 4, w + 4); s.stroke();
+      continue;
+    }
+    s.fillStyle = kleur(team); s.strokeStyle = "#fff"; s.lineWidth = 1.5;
+    s.beginPath(); s.arc(u, w, Math.max(5, 0.45 * schaal), 0, 7); s.fill(); s.stroke();
+    if (nummer !== null) {
+      s.fillStyle = "#fff"; s.font = "bold 10px system-ui"; s.textAlign = "center"; s.textBaseline = "middle";
+      s.fillText(String(nummer), u, w + 0.5);
+      const naam = namen[`${team}${nummer}`];
+      if (naam) { s.font = "10px system-ui"; s.fillText(naam.split(" ")[0], u, w - 12); }
+    }
+  }
+}
+
+// ---------- start ----------
+async function start() {
+  if (!jobId) { document.querySelector("main").innerHTML = "<p>Geen analyse gekozen. Ga terug naar de lijst en klik bij een analyse op 'Veld kalibreren'.</p>"; return; }
+  try { info = await api(`/api/jobs/${jobId}/veld`); }
+  catch (e) { document.querySelector("main").innerHTML = `<p class="fout">${e.message}</p>`; return; }
+  $("kop").textContent = `analyse #${jobId} · ${mmss(info.beelden.eerste / info.fps)}–${mmss(info.beelden.laatste / info.fps)}`;
+  punten = info.kalibratie.punten || [];
+  voorbeeld = info.voorbeeld || {};
+  $("kal-lengte").value = info.kalibratie.lengte; $("kal-breedte").value = info.kalibratie.breedte; $("kal-marge").value = info.kalibratie.marge;
+  const s = $("kal-schuif");
+  s.min = info.beelden.eerste; s.max = info.beelden.laatste; s.step = info.beelden.stap;
+  gekozen = Object.keys(info.model.punten).find((n) => !punten.some((q) => q.naam === n)) || "hoek_lv";
+  $("kal-gekozen").textContent = info.model.punten[gekozen].omschrijving;
+  toonUitkomst();
+  await laadBeeld(punten.length ? punten[punten.length - 1].beeld : info.beelden.eerste);
+  if (info.veld) startKijken(false);
+  if (info.status && (info.status.status === "bezig" || info.status.status === "wachtrij")) volgStatus();
+}
+start();
+</script>
+</body>
+</html>
