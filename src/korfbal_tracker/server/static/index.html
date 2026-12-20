@@ -155,6 +155,14 @@ const openResultaten = new Set();
 const alleSpelers = new Set();
 let videoTitels = {};
 let laatsteJobs = "";
+let jobBlokken = new Map();
+const videoNodes = new Map();  // dezelfde <video> hergebruiken: dan loopt hij gewoon door
+
+function videoNode(src) {
+  let v = videoNodes.get(src);
+  if (!v) { v = el("video", { src, controls: "", preload: "metadata" }); videoNodes.set(src, v); }
+  return v;
+}
 let laatsteVideos = "";
 
 async function verversStatus() {
@@ -194,7 +202,7 @@ async function verversVideos() {
 function voortgangBalk(fractie, label, extra) {
   const pct = Math.round((fractie || 0) * 100);
   return el("div", {},
-    el("div", { class: "stil" }, `${label} · ${pct}%${extra ? " · " + extra : ""}`),
+    el("div", { class: "stil voortgang-tekst" }, `${label} · ${pct}%${extra ? " · " + extra : ""}`),
     el("div", { class: "balk" }, el("div", { style: `width:${pct}%` })));
 }
 
@@ -247,7 +255,7 @@ function resultaatBlok(j) {
     ),
     s.rugnummers && s.rugnummers.spelers !== undefined ? spelersBlok(j) : null,
     videoOpnieuwBlok(j),
-    el("video", { src: `/resultaten/${j.id}/analyse.mp4${j.video_opnieuw && j.video_opnieuw.klaar_op ? "?v=" + j.video_opnieuw.klaar_op : ""}`, controls: "", preload: "metadata" }),
+    videoNode(`/resultaten/${j.id}/analyse.mp4${j.video_opnieuw && j.video_opnieuw.klaar_op ? "?v=" + j.video_opnieuw.klaar_op : ""}`),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/korven.csv`, download: "" }, "korven.csv"), " · ",
@@ -465,7 +473,7 @@ function resterend(j) {
 
 async function verversJobs() {
   const jobs = await api("/api/jobs");
-  const blokken = jobs.map((j) => {
+  const bouw = (j) => {
     const inst = j.instellingen || {};
     const training = inst.soort === "training";
     const voorann = inst.soort === "voorannoteren";
@@ -492,16 +500,45 @@ async function verversJobs() {
           ? el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse stoppen", onclick: () => stopJob(j, naam) }, "Stoppen")
           : el("button", { class: "licht", style: "margin-left:8px;padding:2px 8px", title: "Analyse verwijderen", onclick: () => verwijderJob(j, naam) }, "Verwijderen")),
       midden);
+  };
+  // Per analyse alleen opnieuw opbouwen wat echt veranderd is. Voortgang (balk, tekst) wordt ter
+  // plekke bijgewerkt: zo springt een video die je bekijkt niet terug naar het begin.
+  const alles = laatsteJobs === "";
+  laatsteJobs = "x";
+  const nieuwe = new Map();
+  const lijst = jobs.map((j, i) => {
+    const sig = JSON.stringify([j.status, j.status === "bezig" ? null : [j.stap, j.fout, j.samenvatting ? 1 : 0],
+      j.video_opnieuw && j.video_opnieuw.status, j.heeft_origineel, openResultaten.has(j.id), openSpelers.has(j.id),
+      alleSpelers.has(j.id), videoTitels[j.video_id] || null]);
+    const oud = jobBlokken.get(j.id);
+    let blok;
+    if (oud && oud.sig === sig && !alles) {
+      blok = oud.el;
+      if (j.status === "bezig") {
+        const tekst = blok.querySelector(".voortgang-tekst"), vul = blok.querySelector(".balk > div");
+        const pct = Math.round((j.voortgang || 0) * 100), extra = resterend(j);
+        if (tekst) tekst.textContent = `${j.stap || "Bezig"} · ${pct}%${extra ? " · " + extra : ""}`;
+        if (vul) vul.style.width = `${pct}%`;
+      }
+    } else blok = bouw(j);
+    nieuwe.set(j.id, { sig, el: blok });
+    return blok;
   });
-  // Alleen opnieuw opbouwen als er iets veranderd is, anders springt een openstaande video terug naar het begin.
-  const handtekening = JSON.stringify([jobs.map((j) => [j.id, j.status, j.voortgang, j.stap, j.video_opnieuw && j.video_opnieuw.status, j.heeft_origineel]), [...openResultaten], [...openSpelers], videoTitels]);
   for (const j of jobs) {  // voortgang van "video opnieuw maken" bijwerken zonder alles opnieuw op te bouwen
     const vo = document.getElementById(`vo-${j.id}`);
     if (vo && j.video_opnieuw) vo.textContent = `${j.video_opnieuw.status === "wachtrij" ? "wacht" : "bezig"} · ${Math.round(100 * (j.video_opnieuw.voortgang || 0))}%`;
   }
-  if (handtekening === laatsteJobs) return;
-  laatsteJobs = handtekening;
-  $("#jobs").replaceChildren(...(blokken.length ? blokken : [el("div", { class: "stil" }, "Nog geen analyses.")]));
+  const doos = $("#jobs");
+  const zelfdeVolgorde = jobs.length === jobBlokken.size && jobs.every((j, i) => [...jobBlokken.keys()][i] === j.id);
+  if (zelfdeVolgorde && jobs.length) {
+    for (const j of jobs) {
+      const oud = jobBlokken.get(j.id).el, nieuw = nieuwe.get(j.id).el;
+      if (oud !== nieuw) oud.replaceWith(nieuw);
+    }
+  } else {
+    doos.replaceChildren(...(lijst.length ? lijst : [el("div", { class: "stil" }, "Nog geen analyses.")]));
+  }
+  jobBlokken = nieuwe;
 }
 
 let laatsteStatus = null;
