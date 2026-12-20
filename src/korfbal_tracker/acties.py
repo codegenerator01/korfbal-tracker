@@ -12,9 +12,10 @@ Hoe we het herkennen (alles in beeldpixels; korf en bal draaien samen mee met de
 - **Goal**: de bal hangt vlak boven de korf (binnen ``goal_breedte`` korfbreedtes van het
   midden), verdwijnt kort achter de korf en de eerstvolgende keer dat we hem zien (binnen
   ``goal_gat_s``) is hij recht onder de korf, nog vallend. Getoetst tegen het scorebord van
-  #15 en #17: alle 7 echte goals gevonden, 3 van de 12 meldingen fout (een ruimere regel gaf
-  36 meldingen). Een bal die vlak langs of op de rand en er dan achter af valt, blijft lastig;
-  daarom kun je elk schot in de webapp aanklikken en zelf nakijken.
+  #15/#17/#22/#23: alle echte goals gevonden, ongeveer 1 op 3 meldingen fout (een ruimere
+  regel gaf 3x zoveel meldingen). Lastig blijven een bal die vlak langs of op de rand en er
+  dan achter af valt, en een afgekeurde goal (uit de bal alleen niet te zien). Daarom kun je
+  elk schot in de webapp aanklikken en zelf nakijken.
 - **Schutter**: wie de bal het laatst had voordat hij boven de korf kwam.
 - **Assist**: wie de bal daarvoor had, als dat een ploeggenoot was en de schutter de bal pas
   kort (``assist_binnen_s``) voor het schot kreeg.
@@ -60,6 +61,8 @@ class Instellingen:
     goal_gat_s: float = 0.4
     """De eerstvolgende waarneming na 'boven de korf' moet binnen deze tijd vallen."""
     goal_samenvoegen_s: float = 3.0
+    uitschieter_dx: float = 1.5
+    """Baldetecties verder dan dit (korfbreedtes) van de korf tellen niet als 'eerstvolgende waarneming'."""
     samenvoegen_s: float = 1.0
     """Beelden boven de korf die minder dan dit uit elkaar liggen zijn één schot."""
     assist_binnen_s: float = 5.0
@@ -170,11 +173,16 @@ def _goals(punten: list, fps: float, inst: Instellingen) -> list[int]:
     for i, (b, dx, dy, _) in enumerate(punten[:-1]):
         if not (abs(dx) <= bx and -1.0 <= dy <= 0.2):
             continue
-        b2, dx2, dy2, _ = punten[i + 1]  # eerstvolgende keer dat we de bal weer zien
+        # Eerstvolgende keer dat we de bal weer bij de korf zien. Losse foute baldetecties ver
+        # weg (in #22/#23 één beeld op 3,6 korfbreedtes, midden in het gat) slaan we over.
+        rest = [p for p in punten[i + 1:i + 30] if abs(p[1]) <= inst.uitschieter_dx]
+        if not rest:
+            continue
+        b2, dx2, dy2, _ = rest[0]
         if (b2 - b) / fps > inst.goal_gat_s or not (0.7 <= dy2 <= 2.5 and abs(dx2) <= bx):
             continue
         # Daarna nog verder vallend, recht onder de korf.
-        daarna = [p for p in punten[i + 2:i + 7] if (p[0] - b2) / fps <= 0.15]
+        daarna = [p for p in rest[1:6] if (p[0] - b2) / fps <= 0.15]
         if daarna and daarna[-1][2] > dy2 and all(abs(p[1]) <= bx + 0.2 for p in daarna):
             if not goals or (b - goals[-1]) / fps > inst.goal_samenvoegen_s:
                 goals.append(b)

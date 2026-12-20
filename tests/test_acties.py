@@ -116,3 +116,10 @@ def test_bal_naast_de_korf_of_later_vastgehouden_is_geen_goal(tmp_path):
     inst = Instellingen()
     assert _goals(naast, 60, inst) == [] and _goals(later, 60, inst) == []
     assert _goals(echt, 60, inst) == [0]
+
+
+def test_losse_foute_baldetectie_in_het_gat_breekt_de_goal_niet(tmp_path):
+    from korfbal_tracker.acties import Instellingen, _goals
+
+    punten = [(0, 0.05, -0.4, 0), (2, 3.6, 11.4, 0), (4, 0.03, 1.23, 0), (6, 0.03, 1.6, 0)]
+    assert _goals(punten, 60, Instellingen()) == [0]
