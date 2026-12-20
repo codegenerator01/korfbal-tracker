@@ -35,11 +35,17 @@ class BalStatus:
     """Hoe lang de bal al niet gezien is (0 als hij zichtbaar is)."""
 
 
-def dichtstbijzijnde_speler(bal: tuple[float, float], kaders: np.ndarray, max_factor: float = 0.5) -> int | None:
+def dichtstbijzijnde_speler(bal: tuple[float, float], kaders: np.ndarray, max_factor: float = 0.5,
+                           voorkeur: int | None = None, gelijk: float = 0.15) -> int | None:
     """Index van de speler die de bal heeft, of None als niemand dichtbij genoeg is.
 
     Afstand = afstand van het balmidden tot het spelerkader (0 als de bal erin zit), gedeeld door
     de lengte van de speler. Zo werkt het even goed voor spelers dichtbij als ver van de camera.
+
+    In korfbal staat de verdediger tegen de aanvaller aan, dus de bal zit vaak in twee kaders
+    tegelijk. Dan: blijft de bal bij wie hem al had (``voorkeur``) als die net zo dichtbij is, en
+    anders bij de speler bij wie de bal het hoogst zit (in de handen boven het hoofd = schutter).
+    In #22 kreeg een verdediger zo de goal van een vrije worp.
     """
     if len(kaders) == 0:
         return None
@@ -49,8 +55,16 @@ def dichtstbijzijnde_speler(bal: tuple[float, float], kaders: np.ndarray, max_fa
     dy = np.maximum(np.maximum(y1 - y, 0), y - y2)
     lengte = np.maximum(y2 - y1, 1.0)
     relatief = np.hypot(dx, dy) / lengte
-    i = int(np.argmin(relatief))
-    return i if relatief[i] <= max_factor else None
+    beste = float(relatief.min())
+    if beste > max_factor:
+        return None
+    if voorkeur is not None and 0 <= voorkeur < len(kaders) and relatief[voorkeur] <= beste + gelijk:
+        return int(voorkeur)
+    kandidaten = np.flatnonzero(relatief <= beste + 0.05)
+    if len(kandidaten) == 1:
+        return int(kandidaten[0])
+    hoogte_in_kader = (y - y1[kandidaten]) / lengte[kandidaten]  # 0 = bovenkant, 1 = voeten
+    return int(kandidaten[int(np.argmin(hoogte_in_kader))])
 
 
 @dataclass
@@ -77,7 +91,8 @@ class Balbezit:
             x1, y1, x2, y2 = (float(v) for v in np.asarray(bal_xyxy).reshape(-1, 4)[0])
             self._positie = ((x1 + x2) / 2, (y1 + y2) / 2)
             self._beelden_weg = 0
-            i = dichtstbijzijnde_speler(self._positie, spelers_xyxy)
+            voorkeur = next((k for k, t in enumerate(track_ids) if int(t) == self._bezitter), None)
+            i = dichtstbijzijnde_speler(self._positie, spelers_xyxy, voorkeur=voorkeur)
             if i is not None:
                 self._houder(int(track_ids[i]), int(teams[i]))
             else:
