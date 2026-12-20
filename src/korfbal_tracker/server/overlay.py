@@ -83,30 +83,47 @@ def zet_correctie(c: dict, soort: str, sleutel: int, team: str | None, rugnummer
 
 
 class Identiteit:
-    """Past correcties toe: (track, speler, team, nummer) uit de analyse → (team, nummer)."""
+    """Past correcties toe: (track, speler, team, nummer) uit de analyse → (team, nummer).
 
-    def __init__(self, c: dict) -> None:
+    ``buiten_tracks`` / ``buiten_spelers`` (uit de veldkalibratie) staan (bijna) steeds buiten het
+    veld: publiek, bank, coach. Die worden "x" (verborgen), tenzij je hun team zelf hebt gezet.
+    """
+
+    def __init__(self, c: dict, buiten_tracks=(), buiten_spelers=()) -> None:
         self.spelers = {int(k): v for k, v in c.get("spelers", {}).items()}
         self.tracks = {int(k): v for k, v in c.get("tracks", {}).items()}
+        self.buiten_tracks = {int(t) for t in buiten_tracks}
+        self.buiten_spelers = {int(s) for s in buiten_spelers}
 
     def __call__(self, track_id: int | None, speler: int | None, team: str, nummer: int | None):
+        team_gezet = False
         for regel in (self.spelers.get(speler) if speler is not None else None,
                       self.tracks.get(track_id) if track_id is not None else None):
             if regel:
                 team = regel.get("team", team)
+                team_gezet = team_gezet or "team" in regel
                 if "rugnummer" in regel:
                     nummer = regel["rugnummer"]
+        if not team_gezet and (track_id in self.buiten_tracks or speler in self.buiten_spelers):
+            team = "x"
         if team in ("?", "x"):
             nummer = None  # scheidsrechter, coach of publiek: geen rugnummer tonen of tellen
         return team, nummer
 
 
-def pas_toe_op_spelers(spelers: list[dict], c: dict) -> list[dict]:
-    """Spelers uit spelers.csv met de correcties per speler erin; markeert wat is aangepast."""
+def pas_toe_op_spelers(spelers: list[dict], c: dict, buiten_spelers=()) -> list[dict]:
+    """Spelers uit spelers.csv met de correcties per speler erin; markeert wat is aangepast.
+
+    Spelers in ``buiten_spelers`` (buiten het veld volgens de kalibratie) worden "x", tenzij je hun
+    team zelf hebt gezet; ze krijgen ``buiten_veld=True``."""
+    buiten = {int(b) for b in buiten_spelers}
     uit = []
     for s in spelers:
         regel = c.get("spelers", {}).get(str(s["speler"]))
-        n = dict(s, gecorrigeerd=bool(regel), team_analyse=s["team"], rugnummer_analyse=s["rugnummer"])
+        n = dict(s, gecorrigeerd=bool(regel), team_analyse=s["team"], rugnummer_analyse=s["rugnummer"],
+                 buiten_veld=s["speler"] in buiten)
+        if n["buiten_veld"] and not (regel and "team" in regel):
+            n["team"] = "x"
         if regel:
             n["team"] = regel.get("team", s["team"])
             if "rugnummer" in regel:
@@ -244,13 +261,27 @@ def _ffmpeg(pad: Path, breedte: int, hoogte: int, fps: float) -> subprocess.Pope
     )
 
 
+def _veld_kijker(map_: Path):
+    """De veldkalibratie van deze analyse (lijnen tekenen, publiek verbergen), of None."""
+    if not (Path(map_) / "veld.json").exists():
+        return None
+    try:
+        from ..veld import VeldKijker
+
+        return VeldKijker(map_)
+    except Exception:  # een kapotte kalibratie mag de video niet tegenhouden
+        log.exception("Veldkalibratie lezen mislukt; video zonder veldlijnen")
+        return None
+
+
 def maak_video(video: Path, map_: Path, team_kleuren: dict[str, str], namen: dict[tuple[str, int], str],
                ploeg_namen: dict[str, str] | None = None,
                voortgang: Callable[[float], None] = lambda f: None,
                stop: Callable[[], bool] = lambda: False) -> dict:
     """Tekent de analysevideo opnieuw met de correcties. Geeft het nieuwe balbezit terug."""
     map_ = Path(map_)
-    ident = Identiteit(lees_correcties(map_))
+    veld = _veld_kijker(map_)
+    ident = Identiteit(lees_correcties(map_), *((veld.buiten_tracks, veld.buiten_spelers) if veld else ()))
     kleuren = {"A": hex_naar_bgr(team_kleuren.get("A"), (60, 60, 220)),
                "B": hex_naar_bgr(team_kleuren.get("B"), (220, 120, 40)), "?": GRIJS}
     ploeg_namen = ploeg_namen or {}
@@ -301,6 +332,9 @@ def maak_video(video: Path, map_: Path, team_kleuren: dict[str, str], namen: dic
 
             def s(v: str) -> int:
                 return int(float(v) * factor)
+
+            if veld is not None:
+                veld.teken(frame, nr, factor)
 
             for k in korven.regels(nr):
                 cv2.rectangle(frame, (s(k["x1"]), s(k["y1"])), (s(k["x2"]), s(k["y2"])), (0, 140, 255), 2)

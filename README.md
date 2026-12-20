@@ -44,6 +44,15 @@ Het installatiescript voegt in `/usr/local/bin/autosuspend.sh` een regel toe naa
 
 **Gebruik:** plak in de webapp een YouTube-link of upload een video, klik bij de video op *Analyseren*, kies eventueel een fragment, en kijk het resultaat (video met kaders, cijfers en CSV) terug in de webapp.
 
+**Veld kalibreren, veldlijnen en bovenaanzicht:** klik bij een klaar resultaat op *Veld kalibreren*. Kies rechts een veldpunt (hoek, middenlijn, voet van een korfpaal, strafworpstip, cirkel) en klik in het beeld waar dat punt op de vloer ligt. Minstens 4 punten die niet op één lijn liggen; je mag ze over verschillende beelden verspreiden (bijvoorbeeld de linkerhelft in het ene beeld en de rechterhelft in het andere). Klik daarna op *Opslaan en veld volgen*. De Pi volgt dan eenmalig de camera door de hele video (de camera draait alleen, dus elk beeld is een draaiing van één vaste camera; spelers en vaste tekst zoals het scorebord tellen niet mee). Dat duurt op de Pi naar schatting een paar minuten per 10 minuten video. Daarna:
+
+- zie je in elk beeld de veldlijnen (wit), en onder de kalibratie de video met veldlijnen en een bovenaanzicht van het veld met alle spelers;
+- vallen spelers die minder dan de helft van de tijd binnen het veld (plus 1 m marge) staan vanzelf weg: publiek, bank, coach. Zet je zelf het team van zo iemand, dan wint jouw keuze;
+- tekent *Video opnieuw maken* de veldlijnen mee;
+- staat elke speler per beeld in meters op het veld in `veldposities.csv` (met afstand tot de dichtstbijzijnde korf: de basis voor schotafstand).
+
+Kloppen de lijnen in een stuk van de video niet, zet dan in dat beeld nog een paar punten en klik opnieuw op *Opslaan en veld volgen* (de camera hoeft dan niet opnieuw gevolgd te worden, dat gaat in een paar seconden). Wisselt een uitzending tussen camera's, dan herkent de app elke camera apart; kalibreer dan ook een beeld van elke camera.
+
 **Bijwerken naar een nieuwe versie:**
 
 ```bash
@@ -170,8 +179,9 @@ src/korfbal_tracker/
   detect.py     spelers en bal herkennen met RF-DETR
   teams.py      teamindeling op shirtkleur en stemmen per track
   pipeline.py   alles aan elkaar: detecteren, volgen, indelen, wegschrijven
+  veld.py       veldmodel, camera volgen (draaiing per beeld), kalibratie, spelers op het veld
   frames.py     losse beelden exporteren om te labelen
-  server/       Pi: webapp (FastAPI + static/index.html), database, wachtrij, wake-on-LAN
+  server/       Pi: webapp (FastAPI + static/index.html, veld.html), database, wachtrij, wake-on-LAN
   worker/       GPU-pc: haalt analyses op bij de Pi en voert ze uit
 deploy/
   pi/           installatiescript en systemd-service voor de Pi

@@ -258,6 +258,7 @@ function resultaatBlok(j) {
     s.rugnummers && s.rugnummers.spelers !== undefined ? spelersBlok(j) : null,
     actiesBlok(j),
     videoOpnieuwBlok(j),
+    el("div", {}, el("a", { href: `/veld?job=${j.id}` }, j.heeft_veld ? "Veld en bovenaanzicht bekijken" : "Veld kalibreren (veldlijnen, bovenaanzicht, publiek wegfilteren)")),
     videoNode(`/resultaten/${j.id}/analyse.mp4${j.video_opnieuw && j.video_opnieuw.klaar_op ? "?v=" + j.video_opnieuw.klaar_op : ""}`),
     el("div", {}, el("a", { href: `/resultaten/${j.id}/detecties.csv`, download: "" }, "Download detecties.csv"), " · ",
       el("a", { href: `/resultaten/${j.id}/balbezit.csv`, download: "" }, "balbezit.csv"), " · ",
