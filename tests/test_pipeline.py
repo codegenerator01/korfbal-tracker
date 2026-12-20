@@ -151,7 +151,8 @@ def test_pijplijn_met_rugnummers(tmp_path, monkeypatch):
     video = tmp_path / "wedstrijd.mp4"
     maak_video(video)
 
-    def lezer(uitsnede):
+    def lezer(uitsnedes):
+        breed, uitsnede = uitsnedes  # (brede rugzone, rug-uitsnede)
         rood = uitsnede[..., 2].mean() > uitsnede[..., 0].mean()
         return (7, 0.9) if rood else (12, 0.9)
 
@@ -179,7 +180,8 @@ def test_rugnummers_buiten_de_selectie_tellen_niet(tmp_path, monkeypatch):
     video = tmp_path / "wedstrijd.mp4"
     maak_video(video)
 
-    def lezer(uitsnede):
+    def lezer(uitsnedes):
+        breed, uitsnede = uitsnedes  # (brede rugzone, rug-uitsnede)
         rood = uitsnede[..., 2].mean() > uitsnede[..., 0].mean()
         return (7, 0.9) if rood else (12, 0.9)
 

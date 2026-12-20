@@ -22,25 +22,38 @@ def test_geldig_nummer():
 
 
 class NepReader:
-    def __init__(self, tekst, recog):
-        self.tekst, self.recog = tekst, recog
+    """readtext geeft per aanroep het volgende antwoord uit de lijst."""
 
-    def readtext(self, beeld, allowlist, detail):
-        return self.tekst
+    def __init__(self, *antwoorden):
+        self.antwoorden = list(antwoorden)
+        self.aanroepen = []
 
-    def recognize(self, beeld, allowlist, detail):
-        return self.recog
+    def readtext(self, beeld, allowlist, detail, **kw):
+        self.aanroepen.append((beeld.shape, kw))
+        return self.antwoorden.pop(0) if self.antwoorden else []
 
 
-def test_lezer_gebruikt_snelle_herkenner_en_kiest_zekerste():
-    b = np.zeros((160, 100, 3), np.uint8)
-    lezer = RugnummerLezer(reader=NepReader([(None, "27", 0.9)], [(None, "23", 0.98)]))
-    assert lezer(b) == (23, 0.98)
-    lezer = RugnummerLezer(reader=NepReader([], [(None, "5", 0.7), (None, "15", 0.9)]))
-    assert lezer(b) == (15, 0.9)
-    assert RugnummerLezer(reader=NepReader([(None, "8", 0.9)], [(None, "abc", 0.9)]))(b) is None  # geen tekstzoeker
-    met = RugnummerLezer(reader=NepReader([(None, "8", 0.9)], [(None, "x", 0.9)]), met_tekstzoeker=True)
-    assert met(b) == (8, 0.9)
+def test_lezer_brede_zone_eerst_dan_smal():
+    breed, smal = np.zeros((270, 200, 3), np.uint8), np.zeros((160, 100, 3), np.uint8)
+    r = NepReader([(None, "12", 0.9), (None, "1", 0.95)])
+    assert RugnummerLezer(reader=r)((breed, smal)) == (1, 0.95)  # zekerste geldige lezing
+    assert len(r.aanroepen) == 1 and r.aanroepen[0][0] == breed.shape
+    # Niets op de brede zone: dan de smalle, gevoeliger afgesteld.
+    r = NepReader([], [(None, "11", 0.8)])
+    assert RugnummerLezer(reader=r)((breed, smal)) == (11, 0.8)
+    assert r.aanroepen[1] == (smal.shape, {"text_threshold": 0.5, "low_text": 0.3})
+    # Te onzeker of geen nummer: niets (liever niets dan een fout nummer).
+    assert RugnummerLezer(reader=NepReader([(None, "7", 0.4)], [(None, "abc", 0.9)]))((breed, smal)) is None
+    assert RugnummerLezer(reader=NepReader([(None, "123", 0.9)]))(smal) is None
+
+
+def test_rug_uitsnedes_geeft_brede_en_smalle():
+    from korfbal_tracker.rugnummer import rug_uitsnedes
+
+    frame = np.zeros((400, 400, 3), np.uint8)
+    assert rug_uitsnedes(frame, np.array([10, 10, 40, 60])) is None
+    breed, smal = rug_uitsnedes(frame, np.array([100, 50, 180, 250]))
+    assert breed.shape[0] == 3 * 90 and smal.shape[0] == 160
 
 
 def test_nummer_wordt_vastgezet_en_af_en_toe_gecontroleerd():
@@ -87,20 +100,3 @@ def test_echte_easyocr_leest_cijfers():
     beeld = np.full((160, 120, 3), 255, np.uint8)
     cv2.putText(beeld, "12", (10, 115), cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 0, 0), 8)
     assert lezer(beeld) is not None and lezer(beeld)[0] == 12
-
-
-class MiddenReader:
-    """Leest op de hele uitsnede alleen "1", op het smallere midden "12"."""
-
-    def __init__(self):
-        self.breedtes = []
-
-    def recognize(self, beeld, allowlist, detail):
-        self.breedtes.append(beeld.shape[1])
-        return [(None, "1", 0.8)] if len(self.breedtes) == 1 else [(None, "12", 0.7)]
-
-
-def test_midden_van_de_rug_vindt_tweecijferig_nummer():
-    r = MiddenReader()
-    assert RugnummerLezer(reader=r)(np.zeros((160, 100, 3), np.uint8)) == (12, 0.7)
-    assert r.breedtes[1] < r.breedtes[0]

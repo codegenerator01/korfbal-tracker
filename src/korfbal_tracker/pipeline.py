@@ -27,7 +27,7 @@ from .balbezit import Balbezit, BalStatus
 from .detect import Detector, detecteer_batch
 from .korf import Korf, KorfGeheugen, bal_bij_korf
 from .spelers import SpelersGeheugen
-from .rugnummer import RugnummerStemmer, rug_uitsnede
+from .rugnummer import RugnummerStemmer, rug_uitsnedes
 from .teams import ONBEKEND, TeamIndeler, TrackTeamStemmer, romp_uitsnede
 
 log = logging.getLogger("korfbal.pipeline")
@@ -234,7 +234,7 @@ def analyseer(
                                 continue
                             if gelezen >= inst.max_nummers_per_beeld or not nummers.moet_lezen(tid, nr, nummer_interval):
                                 continue
-                            uitsnede = rug_uitsnede(frame, spelers.xyxy[k])
+                            uitsnede = rug_uitsnedes(frame, spelers.xyxy[k])
                             if uitsnede is None:
                                 continue
                             # Lezen gebeurt in een eigen thread; is die nog bezig, dan slaan we

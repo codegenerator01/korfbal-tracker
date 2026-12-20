@@ -1,6 +1,7 @@
 """Rugnummers lezen met standaard-OCR (EasyOCR) en per speler stemmen.
 
-Zonder eigen training gebruiken we EasyOCR (Apache 2.0), beperkt tot cijfers. Een
+Zonder eigen training gebruiken we EasyOCR (Apache 2.0), beperkt tot cijfers, met de
+tekstzoeker: die leest alleen waar hij echt cijfers ziet. Een
 rugnummer is lang niet in elk beeld leesbaar (speler draait, staat achter een ander,
 staat te ver weg), dus:
 
@@ -42,6 +43,30 @@ def rug_uitsnede(frame: np.ndarray, xyxy: np.ndarray, doelhoogte: int = 160) -> 
     return cv2.resize(uit, None, fx=schaal, fy=schaal, interpolation=cv2.INTER_CUBIC)
 
 
+def rug_zone(frame: np.ndarray, xyxy: np.ndarray, factor: float = 3.0) -> np.ndarray | None:
+    """Brede rugzone (breedte 15-85%, hoogte 10-55% van het kader), 3x vergroot. Hierop vindt de
+    tekstzoeker het nummer het best (getest op 70 gelabelde ruggen uit een U17-wedstrijd)."""
+    x1, y1, x2, y2 = (float(v) for v in xyxy)
+    b, h = x2 - x1, y2 - y1
+    if h < MIN_HOOGTE_PX or b < 20:
+        return None
+    hoogte, breedte = frame.shape[:2]
+    rx1, rx2 = max(int(x1 + 0.15 * b), 0), min(int(x2 - 0.15 * b), breedte)
+    ry1, ry2 = max(int(y1 + 0.10 * h), 0), min(int(y1 + 0.55 * h), hoogte)
+    if rx2 - rx1 < 10 or ry2 - ry1 < 10:
+        return None
+    return cv2.resize(frame[ry1:ry2, rx1:rx2], None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+
+
+def rug_uitsnedes(frame: np.ndarray, xyxy: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Beide uitsnedes die de lezer gebruikt: (brede rugzone, rug-uitsnede)."""
+    smal = rug_uitsnede(frame, xyxy)
+    breed = rug_zone(frame, xyxy)
+    if smal is None or breed is None:
+        return None
+    return breed, smal
+
+
 def geldig_nummer(tekst: str) -> int | None:
     tekst = tekst.strip()
     if not tekst.isdigit() or not 1 <= len(tekst) <= 2:
@@ -51,10 +76,20 @@ def geldig_nummer(tekst: str) -> int | None:
 
 
 class RugnummerLezer:
-    """Leest één nummer uit een rug-uitsnede. De EasyOCR-modellen worden de eerste keer gedownload."""
+    """Leest één nummer van een rug. De EasyOCR-modellen worden de eerste keer gedownload.
 
-    def __init__(self, min_zekerheid: float = 0.5, reader=None, met_tekstzoeker: bool = False) -> None:
-        self.met_tekstzoeker = met_tekstzoeker
+    Werkwijze (getest op 112 gelabelde spelers uit een echte wedstrijd, waarvan 70 met een
+    leesbaar nummer):
+
+    1. de tekstzoeker (``readtext``) op de brede rugzone;
+    2. niets gevonden: de tekstzoeker op de smallere rug-uitsnede, iets gevoeliger afgesteld.
+
+    Dat gaf 50% juist, 0% fout en 0 valse nummers op ruggen zonder leesbaar nummer. De oude
+    manier (``recognize`` op de hele uitsnede, zonder tekstzoeker) gaf 20% juist maar 31% fout:
+    die leest altijd iets, ook strepen en armen (11 werd 1, 12 werd 72).
+    """
+
+    def __init__(self, min_zekerheid: float = 0.5, reader=None, met_tekstzoeker: bool = True) -> None:
         if reader is None:
             import easyocr
             import torch
@@ -63,32 +98,14 @@ class RugnummerLezer:
         self._reader = reader
         self.min_zekerheid = min_zekerheid
 
-    def __call__(self, uitsnede: np.ndarray) -> tuple[int, float] | None:
-        # De hele uitsnede als één tekstregel lezen: snel (geen tekstzoeker). Levert dat niets of
-        # één cijfer op, dan nog het midden van de rug, en eventueel de tekstzoeker.
-        beste = self._beste(self._reader.recognize(uitsnede, allowlist="0123456789", detail=1))
-        # Op echte beelden kwamen tweecijferige nummers (10, 11, 12) er als los cijfer uit: armen,
-        # strepen en achtergrond zitten mee in de regel. Daarom ook het midden van de rug lezen.
-        if beste is None or beste[0] < 10:
-            h, b = uitsnede.shape[:2]
-            midden = uitsnede[int(0.08 * h):int(0.75 * h), int(0.18 * b):int(0.82 * b)]
-            if midden.size:
-                beste = self._beter(beste, self._beste(self._reader.recognize(midden, allowlist="0123456789", detail=1)))
-        if (beste is None or beste[0] < 10) and self.met_tekstzoeker:
-            beste = self._beter(beste, self._beste(self._reader.readtext(uitsnede, allowlist="0123456789", detail=1)))
+    def __call__(self, uitsnede) -> tuple[int, float] | None:
+        """``uitsnede``: (brede zone, rug-uitsnede) uit ``rug_uitsnedes``, of één beeld."""
+        breed, smal = uitsnede if isinstance(uitsnede, tuple) else (uitsnede, uitsnede)
+        beste = self._beste(self._reader.readtext(breed, allowlist="0123456789", detail=1))
+        if beste is None:
+            beste = self._beste(self._reader.readtext(smal, allowlist="0123456789", detail=1,
+                                                      text_threshold=0.5, low_text=0.3))
         return beste
-
-    @staticmethod
-    def _beter(a: tuple[int, float] | None, b: tuple[int, float] | None) -> tuple[int, float] | None:
-        """Kiest tussen twee lezingen. Een tweecijferig nummer wint van een los cijfer dat erin zit
-        (1 tegen 12): dan is waarschijnlijk een cijfer weggevallen."""
-        if a is None or b is None:
-            return a or b
-        if b[0] >= 10 and a[0] < 10 and str(a[0]) in str(b[0]) and b[1] >= 0.6 * a[1]:
-            return b
-        if a[0] >= 10 and b[0] < 10 and str(b[0]) in str(a[0]) and a[1] >= 0.6 * b[1]:
-            return a
-        return a if a[1] >= b[1] else b
 
     def _beste(self, resultaten) -> tuple[int, float] | None:
         beste: tuple[int, float] | None = None
