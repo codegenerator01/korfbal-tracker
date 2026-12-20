@@ -104,20 +104,34 @@ class TeamIndeler:
                 teams.sort(key=lambda c: -groottes[c])
                 self._kmeans = drie
                 self._cluster_team = {teams[0]: 0, teams[1]: 1, rest: ONBEKEND}
+            else:
+                # Geen witte groep (geen scheidsrechter in beeld): drie groepen houden, maar de
+                # kleinste hoort bij het team waar hij het dichtst bij ligt. Een losse derde
+                # groep kostte anders zo'n 10% van de uitsnedes van een donker team.
+                groottes = np.bincount(drie.labels_, minlength=3)
+                groot, middel, klein = (int(c) for c in np.argsort(-groottes))
+                c = drie.cluster_centers_
+                dichtst = groot if np.linalg.norm(c[klein] - c[groot]) <= np.linalg.norm(c[klein] - c[middel]) else middel
+                self._kmeans = drie
+                self._cluster_team = {groot: 0, middel: 1, klein: 0 if dichtst == groot else 1}
         afstand = self._kmeans.transform(x)
-        clusters = self._team_clusters()
+        clusters = [c for c, t in self._cluster_team.items() if t != ONBEKEND]
         bij_team = np.isin(afstand.argmin(axis=1), clusters)
         afstanden = afstand[:, clusters].min(axis=1)[bij_team]
         # Grens voor "hoort bij geen van beide teams": ruim boven de gewone spreiding.
         self._grens = float(np.percentile(afstanden, 90)) * self.uitschieter_factor
-        # Teamkleur om te tekenen: mediaan van de gemiddelde kleur van de uitsnedes per team.
-        labels = self._kmeans.labels_
-        gem = np.stack([u.reshape(-1, 3).mean(axis=0) for u in uitsnedes])
-        self._kleuren = [tuple(int(v) for v in np.median(gem[labels == c], axis=0)) for c in clusters]
+        # Teamkleur om te tekenen: de shirtkleur (a*/b*) van elk team met vaste helderheid, zodat
+        # oranje oranje en rood-zwart rood wordt (de gemiddelde kleur van een uitsnede is bruin).
+        self._kleuren = []
+        for team in (0, 1):
+            ab = np.median(kenmerken[np.isin(self._kmeans.labels_, [c for c, t in self._cluster_team.items()
+                                                                       if t == team]), :2], axis=0)
+            lab = np.array([[[150, *np.clip(ab * 255.0, 0, 255)]]], dtype=np.uint8)
+            self._kleuren.append(tuple(int(v) for v in cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)[0, 0]))
 
     def _kies_rest(self, drie: KMeans, kenmerken: np.ndarray) -> int | None:
-        """Welke van de drie groepen is geen team? De witste, als die echt wit is; anders een
-        kleine groep die duidelijk anders is (publiek). None: alle drie lijken op teams."""
+        """Welke van de drie groepen is geen team? De witste, als die echt wit is. None: geen
+        duidelijke witte groep."""
         labels = drie.labels_
         groottes = np.bincount(labels, minlength=3)
         wit = np.array([kenmerken[labels == c, WIT].mean() if groottes[c] else 0.0 for c in range(3)])
@@ -125,18 +139,7 @@ class TeamIndeler:
         andere = [c for c in range(3) if c != witste]
         if wit[witste] >= 0.25 and wit[witste] > 2 * max(wit[andere]) + 0.05:
             return witste
-        groot, middel, klein = (int(c) for c in np.argsort(-groottes))
-        c = drie.cluster_centers_
-        tussen_teams = np.linalg.norm(c[groot] - c[middel])
-        naar_team = min(np.linalg.norm(c[klein] - c[groot]), np.linalg.norm(c[klein] - c[middel]))
-        if groottes[klein] / len(labels) < 0.25 and naar_team > 0.6 * tussen_teams:
-            return klein
         return None
-
-    def _team_clusters(self) -> list[int]:
-        """Clusternummers van team 0 en team 1, in die volgorde."""
-        omgekeerd = {t: c for c, t in self._cluster_team.items() if t != ONBEKEND}
-        return [omgekeerd[0], omgekeerd[1]]
 
     def voorspel(self, uitsnedes: list[np.ndarray]) -> np.ndarray:
         if not self.is_getraind:
