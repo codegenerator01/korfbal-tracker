@@ -57,6 +57,14 @@ class Instellingen:
     max_nummers_per_beeld: int = 6
     korf_per_seconde: float = 2.0
     """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
+    tracker: str = "bytetrack"
+    """"bytetrack" of "botsort". BoT-SORT gaf op #15/#17 juist méér en kortere tracks, en is trager."""
+    camerabeweging: bool = False
+    """Camerabeweging per beeld schatten (camera.csv), zodat het spelersgeheugen op plek op het veld koppelt.
+    Staat uit: op #15/#17 gaf het iets méér spelers-id's (44,6 tegen 41,6 per minuut). Wel de basis voor
+    het latere bovenaanzicht."""
+    vasthouden_s: float = 3.0
+    """Zo lang houdt de tracker een kwijtgeraakte speler vast voordat hij een nieuw volgnummer krijgt."""
 
 
 @dataclass
@@ -147,14 +155,8 @@ def analyseer(
         indeler = leer_teams(video, detector, inst, voortgang)
     team_kleuren = [sv.Color(r=r, g=g, b=b) for (b, g, r) in indeler.team_kleuren_bgr()]
 
-    from trackers import ByteTrackTracker
-
-    # Ruimer dan de standaard: spelers met zekerheid 0,5-0,7 (gedraaid, half bedekt) mogen ook een
-    # track beginnen, en een kwijtgeraakte speler wordt 3 s vastgehouden in plaats van 1 s.
-    # Zo krijgen spelers minder vaak een nieuw volgnummer.
     fps_analyse = info.fps / inst.stap
-    tracker = ByteTrackTracker(frame_rate=fps_analyse, lost_track_buffer=int(3 * fps_analyse),
-                               track_activation_threshold=0.5, high_conf_det_threshold=0.5)
+    tracker, cmc = maak_tracker(inst, fps_analyse)
     stemmer = TrackTeamStemmer()
 
     uit_info = sv.VideoInfo(width=info.width, height=info.height, fps=max(round(info.fps / inst.stap), 1))
@@ -177,6 +179,7 @@ def analyseer(
     bezit_schrijver.writerow(["beeld", "tijd_s", "bal_zichtbaar", "bal_x", "bal_y", "bezitter_track", "bezit_team",
                               "seconden_weg"])
     video_pad = uitvoer_map / "analyse.mp4"
+    camera = CameraPad(uitvoer_map / "camera.csv") if cmc is not None else None
 
     with open(csv_pad, "w", newline="", encoding="utf-8") as f:
         schrijver = csv.writer(f)
@@ -196,8 +199,8 @@ def analyseer(
             # De GPU-stappen draaien in een eigen thread, een batch vooruit: terwijl de processor
             # hieronder tracking, teams en rugnummers doet, rekent de GPU al aan de volgende beelden.
             gpu = _GpuVoorloper(_in_groepen(tqdm(beelden, desc="Analyseren", total=totaal), inst.batch_grootte),
-                                detector, korf_detector, korf_elk, tijden)
-            for groep, detecties, korf_vondsten in gpu:
+                                detector, korf_detector, korf_elk, tijden, cmc=cmc)
+            for groep, detecties, korf_vondsten, bewegingen in gpu:
                 voortgang(0.05 + 0.95 * i / totaal, "analyseren")
                 tijden.misschien_loggen()
                 korf_tellers["zoekbeurten"] += len(korf_vondsten)
@@ -207,7 +210,12 @@ def analyseer(
                     tijd = nr / info.fps
                     stopwatch = tijden.start("tracking_teams")
 
-                    spelers = tracker.update(det.spelers)
+                    if bewegingen is not None and inst.tracker == "botsort":
+                        spelers = tracker.update(det.spelers, cmc_transform=bewegingen[j])
+                    else:
+                        spelers = tracker.update(det.spelers)
+                    if camera is not None:
+                        camera.stap(nr, bewegingen[j])
                     spelers = spelers[spelers.tracker_id >= 0]  # alleen bevestigde tracks
                     uitsnedes, geldig = [], []
                     for xyxy, tid in zip(spelers.xyxy, spelers.tracker_id):
@@ -290,6 +298,8 @@ def analyseer(
                     _verwerk_lezingen(ocr.sluit(), nummers, toegestaan)
             bezit_csv.close()
             korf_csv.close()
+            if camera is not None:
+                camera.sluit()
             if schrijver_thread:
                 with tijden.meet("video_afronden"):
                     schrijver_thread.sluit()
@@ -321,8 +331,9 @@ def analyseer(
             "nummers_per_team": {t: sorted(n) for t, n in per_team.items()},
         }
         with tijden.meet("spelersgeheugen"):
+            # Let op: "beeld" in detecties.csv is het beeldnummer in de vídeo, dus video-fps.
             samenvatting.rugnummers.update(_spelersgeheugen(csv_pad, uitvoer_map, nummers, team_per_track,
-                                                            info.fps / inst.stap, stemmer.geschiedenis()))
+                                                            info.fps, stemmer.geschiedenis()))
     if korf_aan:
         n = max(samenvatting.beelden_geanalyseerd, 1)
         samenvatting.korf = {
@@ -485,6 +496,55 @@ class Tijden:
             log.info("Tijd per stap na %.0f s: %s", time.monotonic() - self._begin, self.overzicht())
 
 
+class CameraPad:
+    """Schrijft per beeld de opgetelde camerabeweging naar camera.csv: de 2x3-matrix die een punt
+    in dit beeld terugrekent naar het eerste beeld. Zo kan het spelersgeheugen plekken van vóór en
+    na een camerazwaai met elkaar vergelijken (en later: basis voor het bovenaanzicht)."""
+
+    def __init__(self, pad: Path) -> None:
+        self._f = open(pad, "w", newline="", encoding="utf-8")
+        self._w = csv.writer(self._f)
+        self._w.writerow(["beeld", "a", "b", "c", "d", "e", "f"])
+        self._naar_eerste = np.eye(3)
+
+    def stap(self, beeld: int, h: np.ndarray) -> None:
+        # h: vorig beeld -> dit beeld. Naar het eerste beeld = (naar_eerste_vorig) @ inverse(h).
+        m = np.vstack([np.asarray(h, dtype=float), [0.0, 0.0, 1.0]])
+        try:
+            self._naar_eerste = self._naar_eerste @ np.linalg.inv(m)
+        except np.linalg.LinAlgError:
+            pass
+        a = self._naar_eerste
+        self._w.writerow([beeld, *(f"{v:.5g}" for v in (a[0, 0], a[0, 1], a[0, 2], a[1, 0], a[1, 1], a[1, 2]))])
+
+    def sluit(self) -> None:
+        self._f.close()
+
+
+def maak_tracker(inst: Instellingen, fps_analyse: float):
+    """Geeft (tracker, camerabeweging-schatter of None).
+
+    Ruimer dan de standaard: spelers met zekerheid 0,5-0,7 (gedraaid, half bedekt) mogen ook een
+    track beginnen, en een kwijtgeraakte speler wordt ``vasthouden_s`` vastgehouden. BoT-SORT
+    schuift ook de verwachte plek mee met de camera, maar gaf op echte wedstrijden (#15, #17)
+    meer en kortere tracks dan ByteTrack; daarom blijft ByteTrack de standaard. De
+    camerabeweging gebruiken we wel in het spelersgeheugen (camera.csv).
+    """
+    from trackers import CMC, CMCConfig
+
+    buffer = max(int(round(inst.vasthouden_s * fps_analyse)), 1)
+    cmc = CMC(CMCConfig(method="sparseOptFlow", downscale=4)) if inst.camerabeweging or inst.tracker == "botsort" else None
+    if inst.tracker == "botsort":
+        from trackers import BoTSORTTracker
+
+        return BoTSORTTracker(frame_rate=fps_analyse, lost_track_buffer=buffer, track_activation_threshold=0.5,
+                              high_conf_det_threshold=0.5, enable_cmc=False), cmc
+    from trackers import ByteTrackTracker
+
+    return ByteTrackTracker(frame_rate=fps_analyse, lost_track_buffer=buffer,
+                            track_activation_threshold=0.5, high_conf_det_threshold=0.5), cmc
+
+
 class _GpuVoorloper:
     """Draait detectie (en korf zoeken) in een eigen thread, een paar batches vooruit.
 
@@ -492,8 +552,10 @@ class _GpuVoorloper:
     wachten terwijl de processor tracking, teams, rugnummers en de video doet.
     """
 
-    def __init__(self, groepen, detector, korf_detector, korf_elk: int, tijden: Tijden, vooruit: int = 2) -> None:
+    def __init__(self, groepen, detector, korf_detector, korf_elk: int, tijden: Tijden, vooruit: int = 2,
+                 cmc=None) -> None:
         self._groepen = groepen
+        self._cmc = cmc
         self._detector = detector
         self._korf = korf_detector
         self._korf_elk = korf_elk
@@ -529,9 +591,15 @@ class _GpuVoorloper:
                         if det.korven is not None:
                             korf_vondsten[j] = [Korf(tuple(float(v) for v in xyxy), float(c))
                                                 for xyxy, c in zip(det.korven.xyxy, det.korven.confidence)]
+                bewegingen = None
+                if self._cmc is not None:
+                    # Camerabeweging tussen opeenvolgende beelden, hier in deze thread zodat de
+                    # hoofdthread er niet op hoeft te wachten (OpenCV laat de GIL los).
+                    with t.meet("gpu_thread_camerabeweging"):
+                        bewegingen = [self._cmc.estimate(f, d.spelers.xyxy) for f, d in zip(groep, detecties)]
                 i += len(groep)
                 with t.meet("gpu_thread_wacht_op_processor"):
-                    self._zet((groep, detecties, korf_vondsten))
+                    self._zet((groep, detecties, korf_vondsten, bewegingen))
         except BaseException as e:  # doorgeven aan de hoofdthread
             self._zet(e)
             return
@@ -696,6 +764,9 @@ def _spelersgeheugen(csv_pad: Path, uitvoer_map: Path, nummers: RugnummerStemmer
                      fps: float, team_stemmen: dict[int, list[tuple[int, int]]] | None = None) -> dict:
     """Koppelt tracks tot spelers, rekent nummers terug in detecties.csv en schrijft spelers.csv."""
     geheugen = SpelersGeheugen(fps=fps)
+    camera_csv = uitvoer_map / "camera.csv"
+    if camera_csv.exists():
+        geheugen.lees_camera(camera_csv)
     geheugen.maak_stukken(csv_pad, nummers.lezingen(), teams, team_stemmen)
     geheugen.koppel()
     tellingen = geheugen.herschrijf(csv_pad)

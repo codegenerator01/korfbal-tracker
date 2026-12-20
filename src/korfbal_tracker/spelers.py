@@ -10,7 +10,9 @@ ruimt dit geheugen dat op:
    ook die van vóór de eerste geslaagde lezing.
 3. **Koppelen**: stukken van hetzelfde team met hetzelfde nummer zijn één speler. Een stuk
    zonder leesbaar nummer wordt gekoppeld aan het stuk dat er kort vóór of na op dezelfde plek
-   was (zelfde team), en erft zo het nummer.
+   was (zelfde team), en erft zo het nummer. "Dezelfde plek" rekenen we om met de
+   camerabeweging (camera.csv) als die er is: na een camerazwaai staat iedereen elders in beeld,
+   maar niet elders op het veld. Hoe langer het gat, hoe verder de speler mag zijn gelopen.
 
 Alles werkt op detecties.csv, regel voor regel, zodat ook een wedstrijd van anderhalf uur
 weinig geheugen kost.
@@ -88,10 +90,19 @@ def _hoogte(kader: tuple) -> float:
 class SpelersGeheugen:
     """Koppelt tracks tot spelers. Gebruik: ``maak_stukken`` → ``koppel`` → ``herschrijf``."""
 
-    def __init__(self, fps: float, max_gat_s: float = 1.5, max_afstand: float = 3.0,
-                 min_stemmen: int = 3, min_aandeel: float = 0.6) -> None:
+    def __init__(self, fps: float, max_gat_s: float = 3.0, max_afstand: float = 2.0,
+                 afstand_per_s: float = 1.5, min_stemmen: int = 3, min_aandeel: float = 0.6,
+                 team_min_s: float = 2.0) -> None:
+        """``fps`` is die van de beeldnummers in detecties.csv (de video). Een stuk mag aan een
+        ander gekoppeld worden als het gat hooguit ``max_gat_s`` is en de afstand hooguit
+        ``max_afstand + afstand_per_s × gat`` spelerhoogtes."""
+        self.fps = fps
         self.max_gat = max(int(round(fps * max_gat_s)), 1)
         self.max_afstand = max_afstand
+        self.afstand_per_s = afstand_per_s
+        self.team_min_beelden = int(round(fps * team_min_s))
+        self._camera_beelden: list[int] = []
+        self._camera: list[tuple] = []
         self.min_stemmen = min_stemmen
         self.min_aandeel = min_aandeel
         self._knippen: dict[int, list[int]] = {}
@@ -113,7 +124,7 @@ class SpelersGeheugen:
         self._team_stemmen = {tid: sorted(l) for tid, l in (team_stemmen or {}).items()}
         self._knippen = {tid: knippunten(l, self.min_stemmen, self.min_aandeel) for tid, l in self._lezingen.items()}
         for tid, stemmen in self._team_stemmen.items():
-            extra = team_knippen(stemmen)
+            extra = team_knippen(stemmen, min_beelden=self.team_min_beelden)
             if extra:
                 self._knippen[tid] = sorted(set(self._knippen.get(tid, [])) | set(extra))
         with open(detecties_csv, newline="", encoding="utf-8") as f:
@@ -136,6 +147,21 @@ class SpelersGeheugen:
                          if grens[stuk.deel] <= b < grens[stuk.deel + 1]]
             if team_deel:
                 stuk.team = Counter(team_deel).most_common(1)[0][0]
+
+    def lees_camera(self, camera_csv: Path) -> None:
+        """Opgetelde camerabeweging per beeld (zie pipeline.CameraPad)."""
+        with open(camera_csv, newline="", encoding="utf-8") as f:
+            for rij in csv.DictReader(f):
+                self._camera_beelden.append(int(rij["beeld"]))
+                self._camera.append(tuple(float(rij[k]) for k in "abcdef"))
+
+    def _op_veld(self, beeld: int, x: float, y: float) -> tuple[float, float]:
+        """Punt in beeld ``beeld`` omgerekend naar de stand van de camera in het eerste beeld."""
+        if not self._camera:
+            return x, y
+        i = max(bisect_right(self._camera_beelden, beeld) - 1, 0)
+        a, b, c, d, e, f = self._camera[i]
+        return a * x + b * y + c, d * x + e * y + f
 
     def _stuk(self, tid: int, beeld: int) -> Stuk:
         deel = bisect_right(self._knippen.get(tid, []), beeld)
@@ -162,9 +188,11 @@ class SpelersGeheugen:
                     continue
                 if a.nummer is not None and b.nummer is not None:
                     continue  # beide gelezen: dat regelt het nummer al
-                (ax, ay), (bx, by) = _midden(a.eind_kader), _midden(b.begin_kader)
+                ax, ay = self._op_veld(a.eind, *_midden(a.eind_kader))
+                bx, by = self._op_veld(b.begin, *_midden(b.begin_kader))
                 afstand = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 / _hoogte(a.eind_kader)
-                if afstand <= self.max_afstand:
+                gat_s = max(b.begin - a.eind, 0) / max(self.fps, 1e-6)
+                if afstand <= self.max_afstand + self.afstand_per_s * gat_s:
                     overgangen.append((b.begin - a.eind, afstand, a, b))
 
         # Kortste en dichtste overgangen eerst; elk stuk hooguit één voorganger en één opvolger.

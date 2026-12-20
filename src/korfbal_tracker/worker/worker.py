@@ -71,7 +71,8 @@ def standaard_analyse(video: Path, uit_map: Path, inst: dict, voortgang: Callabl
     instellingen = Instellingen(start_s=float(inst.get("start") or 0), eind_s=inst.get("eind"),
                                 stap=int(inst.get("stap") or 1),
                                 batch_grootte=int(os.environ.get("KORFBAL_BATCH", "8")),
-                                toegestane_nummers=inst.get("toegestane_nummers") or None)
+                                toegestane_nummers=inst.get("toegestane_nummers") or None,
+                                tracker=os.environ.get("KORFBAL_TRACKER", "bytetrack"))
     # Kent ons eigen model de korf al, dan is het (trage, onbetrouwbare) zero-shot model niet nodig.
     korf = _korf_detector() if inst.get("korf", False) and not eigen else None
     lezer = _nummer_lezer() if inst.get("rugnummers", True) else None

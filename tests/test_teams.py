@@ -125,3 +125,18 @@ def test_stemmer_draait_mee_na_wissel_en_knippen_op_team():
     assert team_knippen(ruis) == []
     knip = team_knippen(s.geschiedenis()[1])
     assert len(knip) == 1 and 28 <= knip[0] <= 32
+
+
+def test_team_knippen_negeert_korte_flitsen():
+    from korfbal_tracker.teams import ONBEKEND, team_knippen
+
+    # 15 stemmen "geen team" achter elkaar (speler even in de schaduw), maar maar 0,5 s lang.
+    stemmen = [(b, 0) for b in range(60)] + [(b, ONBEKEND) for b in range(60, 75)] + [(b, 0) for b in range(75, 140)]
+    assert team_knippen(stemmen, min_beelden=50) == []
+    # Een korte flits naar het andere team (15 stemmen, 15 beelden) knipt met een tijdgrens ook niet...
+    flits = [(b, 0) for b in range(60)] + [(b, 1) for b in range(60, 75)] + [(b, 0) for b in range(75, 140)]
+    assert team_knippen(flits, min_beelden=50) == []
+    assert len(team_knippen(flits)) == 2  # (zonder tijdgrens wel: zo ging het in v0.17)
+    # ...maar een echte wissel naar het andere team wel.
+    wissel = [(b, 0) for b in range(100)] + [(b, 1) for b in range(100, 200)]
+    assert team_knippen(wissel, min_beelden=50) == [100]

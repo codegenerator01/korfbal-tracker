@@ -85,3 +85,38 @@ def test_zelfde_nummer_later_is_dezelfde_speler(tmp_path):
     g.maak_stukken(pad, {1: [(10, 7)] * 3, 2: [(310, 7)] * 3}, {1: 0, 2: 0})
     g.koppel()
     assert [p["tracks"] for p in g.spelers()] == [[1, 2]]
+
+
+def test_koppelen_rekent_camerazwaai_terug(tmp_path):
+    # Track 1 stopt op beeld 49 bij x=100. Daarna zwaait de camera 600 px naar rechts: dezelfde
+    # speler staat nu op x=-500 in beeld... maar wij laten hem op x=700 terugkomen als de camera
+    # 600 px naar links is gedraaid. Zonder camera.csv is dat te ver; mét is het dezelfde plek.
+    pad = tmp_path / "d.csv"
+    schrijf(pad, [(b, 1, 100) for b in range(50)] + [(b, 2, 700) for b in range(60, 100)])
+    cam = tmp_path / "camera.csv"
+    with open(cam, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["beeld", "a", "b", "c", "d", "e", "f"])
+        for b in range(100):
+            w.writerow([b, 1, 0, 0 if b < 55 else -600, 0, 1, 0])
+
+    def koppel(met_camera):
+        g = SpelersGeheugen(fps=10)
+        if met_camera:
+            g.lees_camera(cam)
+        g.maak_stukken(pad, {1: [(10, 7), (20, 7), (30, 7)]}, {1: 0, 2: 0})
+        g.koppel()
+        return [p["tracks"] for p in g.spelers()]
+
+    assert koppel(False) == [[1], [2]]
+    assert koppel(True) == [[1, 2]]
+
+
+def test_langer_gat_mag_verder_weg(tmp_path):
+    pad = tmp_path / "d.csv"
+    # 2,5 s weg en 3 spelerhoogtes (300 px) verder: dat kan een speler lopen.
+    schrijf(pad, [(b, 1, 100) for b in range(50)] + [(b, 2, 400) for b in range(75, 100)])
+    g = SpelersGeheugen(fps=10)
+    g.maak_stukken(pad, {1: [(10, 7), (20, 7), (30, 7)]}, {1: 0, 2: 0})
+    g.koppel()
+    assert [p["tracks"] for p in g.spelers()] == [[1, 2]]

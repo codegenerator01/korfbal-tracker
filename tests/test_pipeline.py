@@ -261,3 +261,27 @@ def test_nieuw_volgnummer_neemt_rugnummer_over():
     # Ver weg of te laat: geen erfenis.
     beeld(40, [5], [[900, 100, 940, 200]], [0])
     assert nummers.nummer(5) is None
+
+
+def test_camerapad_rekent_terug_naar_eerste_beeld(tmp_path):
+    from korfbal_tracker.pipeline import CameraPad
+
+    pad = CameraPad(tmp_path / "camera.csv")
+    schuif = np.array([[1, 0, -10], [0, 1, 0]], dtype=float)  # elk beeld schuift alles 10 px naar links
+    for b in range(1, 4):
+        pad.stap(b, schuif)
+    pad.sluit()
+    laatste = list(csv.DictReader(open(tmp_path / "camera.csv")))[-1]
+    # x=0 in beeld 3 was x=30 in het eerste beeld.
+    assert float(laatste["c"]) == 30.0 and float(laatste["a"]) == 1.0
+
+
+def test_pijplijn_met_botsort_en_zonder_camera(tmp_path):
+    video = tmp_path / "wedstrijd.mp4"
+    maak_video(video)
+    s = analyseer(video, tmp_path / "a", NepDetector(), Instellingen(team_leer_beelden=10, tracker="botsort"))
+    assert s.beelden_geanalyseerd == N and (tmp_path / "a" / "camera.csv").exists()
+    s = analyseer(video, tmp_path / "b", NepDetector(), Instellingen(team_leer_beelden=10))
+    assert s.beelden_geanalyseerd == N and not (tmp_path / "b" / "camera.csv").exists()  # standaard uit
+    s = analyseer(video, tmp_path / "c", NepDetector(), Instellingen(team_leer_beelden=10, camerabeweging=True))
+    assert (tmp_path / "c" / "camera.csv").exists()
