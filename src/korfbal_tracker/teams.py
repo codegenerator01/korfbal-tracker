@@ -130,14 +130,26 @@ class TeamIndeler:
             self._kleuren.append(tuple(int(v) for v in cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)[0, 0]))
 
     def _kies_rest(self, drie: KMeans, kenmerken: np.ndarray) -> int | None:
-        """Welke van de drie groepen is geen team? De witste, als die echt wit is. None: geen
-        duidelijke witte groep."""
+        """Welke van de drie groepen is geen team? De groep zonder shirtkleur (grijs/wit/zwart:
+        scheidsrechter), als die duidelijk kleurlozer of witter is dan de andere twee.
+
+        Op echte beelden is de scheidsrechter vaak maar voor 10-20% "wit" (schaduw, grijs shirt),
+        maar hij heeft nauwelijks verzadigde pixels: dan valt zijn a*/b* op neutraal grijs.
+        None: geen duidelijke groep zonder kleur.
+        """
         labels = drie.labels_
         groottes = np.bincount(labels, minlength=3)
+        neutraal = 128.0 / 255.0
+        kleur = np.array([np.linalg.norm(np.median(kenmerken[labels == c, :2], axis=0) - neutraal)
+                          if groottes[c] else 1.0 for c in range(3)])
         wit = np.array([kenmerken[labels == c, WIT].mean() if groottes[c] else 0.0 for c in range(3)])
+        kleurloos = int(kleur.argmin())
+        andere = [c for c in range(3) if c != kleurloos]
+        if kleur[kleurloos] < 0.5 * min(kleur[andere]) and kleur[kleurloos] < 0.04:
+            return kleurloos
         witste = int(wit.argmax())
         andere = [c for c in range(3) if c != witste]
-        if wit[witste] >= 0.25 and wit[witste] > 2 * max(wit[andere]) + 0.05:
+        if wit[witste] >= 0.1 and wit[witste] > 2 * max(wit[andere]) + 0.03:
             return witste
         return None
 
