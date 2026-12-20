@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ONBEKEND = -1
+TEAM_LETTER = {0: "A", 1: "B", ONBEKEND: "?"}
 
 
 @dataclass
@@ -96,15 +97,25 @@ class SpelersGeheugen:
         self._knippen: dict[int, list[int]] = {}
         self._lezingen: dict[int, list[tuple[int, int]]] = {}
         self._teams: dict[int, int] = {}
+        self._team_stemmen: dict[int, list[tuple[int, int]]] = {}
         self.stukken: dict[tuple[int, int], Stuk] = {}
 
     # -- 1. stukken maken ---------------------------------------------------------------------
 
     def maak_stukken(self, detecties_csv: Path, lezingen: dict[int, list[tuple[int, int]]],
-                     teams: dict[int, int]) -> None:
+                     teams: dict[int, int], team_stemmen: dict[int, list[tuple[int, int]]] | None = None) -> None:
+        """``team_stemmen`` (beeld, team) per track: wisselt het team halverwege (de tracker
+        verwisselde een speler met een tegenstander), dan knippen we daar ook."""
+        from .teams import team_knippen
+
         self._lezingen = {tid: sorted(l) for tid, l in lezingen.items()}
         self._teams = teams
+        self._team_stemmen = {tid: sorted(l) for tid, l in (team_stemmen or {}).items()}
         self._knippen = {tid: knippunten(l, self.min_stemmen, self.min_aandeel) for tid, l in self._lezingen.items()}
+        for tid, stemmen in self._team_stemmen.items():
+            extra = team_knippen(stemmen)
+            if extra:
+                self._knippen[tid] = sorted(set(self._knippen.get(tid, [])) | set(extra))
         with open(detecties_csv, newline="", encoding="utf-8") as f:
             for rij in csv.DictReader(f):
                 if rij["soort"] != "speler":
@@ -121,6 +132,10 @@ class SpelersGeheugen:
             nummers = [n for b, n in self._lezingen.get(stuk.track_id, [])
                        if grens[stuk.deel] <= b < grens[stuk.deel + 1]]
             stuk.nummer, stuk.stemmen = meerderheid(nummers, self.min_stemmen, self.min_aandeel)
+            team_deel = [t for b, t in self._team_stemmen.get(stuk.track_id, [])
+                         if grens[stuk.deel] <= b < grens[stuk.deel + 1]]
+            if team_deel:
+                stuk.team = Counter(team_deel).most_common(1)[0][0]
 
     def _stuk(self, tid: int, beeld: int) -> Stuk:
         deel = bisect_right(self._knippen.get(tid, []), beeld)
@@ -224,6 +239,8 @@ class SpelersGeheugen:
                     voor += rij.get("rugnummer", "") != ""
                     stuk = self._stuk(int(rij["track_id"]), int(rij["beeld"]))
                     rij["speler"] = stuk.speler or ""
+                    if self._team_stemmen:
+                        rij["team"] = TEAM_LETTER.get(stuk.team, "?")
                     rij["rugnummer"] = "" if stuk.nummer is None else stuk.nummer
                     na += stuk.nummer is not None
                 else:

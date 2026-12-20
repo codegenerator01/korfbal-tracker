@@ -212,7 +212,7 @@ def analyseer(
                     voorspeld = iter(indeler.voorspel(uitsnedes))
                     for tid, ok in zip(spelers.tracker_id, geldig):
                         if ok:
-                            stemmer.stem(int(tid), int(next(voorspeld)))
+                            stemmer.stem(int(tid), int(next(voorspeld)), nr)
                     teams = np.array([stemmer.team(int(t)) for t in spelers.tracker_id], dtype=int)
 
                     stopwatch = tijden.wissel(stopwatch, "rugnummers")
@@ -316,7 +316,7 @@ def analyseer(
         }
         with tijden.meet("spelersgeheugen"):
             samenvatting.rugnummers.update(_spelersgeheugen(csv_pad, uitvoer_map, nummers, team_per_track,
-                                                            info.fps / inst.stap))
+                                                            info.fps / inst.stap, stemmer.geschiedenis()))
     if korf_aan:
         n = max(samenvatting.beelden_geanalyseerd, 1)
         samenvatting.korf = {
@@ -687,10 +687,10 @@ class _VideoSchrijver:
 
 
 def _spelersgeheugen(csv_pad: Path, uitvoer_map: Path, nummers: RugnummerStemmer, teams: dict[int, int],
-                     fps: float) -> dict:
+                     fps: float, team_stemmen: dict[int, list[tuple[int, int]]] | None = None) -> dict:
     """Koppelt tracks tot spelers, rekent nummers terug in detecties.csv en schrijft spelers.csv."""
     geheugen = SpelersGeheugen(fps=fps)
-    geheugen.maak_stukken(csv_pad, nummers.lezingen(), teams)
+    geheugen.maak_stukken(csv_pad, nummers.lezingen(), teams, team_stemmen)
     geheugen.koppel()
     tellingen = geheugen.herschrijf(csv_pad)
     if (uitvoer_map / "balbezit.csv").exists():

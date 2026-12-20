@@ -85,3 +85,43 @@ def test_scheidsrechter_trekt_teams_niet_samen():
     assert len(set(a)) == 1 and len(set(b)) == 1 and a[0] != b[0]
     assert ONBEKEND not in a and ONBEKEND not in b
     assert set(s) == {ONBEKEND}
+
+
+def test_oranje_tegen_roodzwart_met_veel_scheidsrechter():
+    """Zoals in een echte U17-wedstrijd: oranje tegen rood-zwart gestreept, en de scheidsrechter
+    (grijswit) in bijna een derde van de uitsnedes. Hij mag geen team worden."""
+    rng = np.random.default_rng(5)
+
+    def roodzwart():
+        u = shirt((30, 30, 170), rng).astype(np.int16)
+        u[:, ::4] = 25
+        u[:, 1::4] = 25
+        return np.clip(u, 0, 255).astype(np.uint8)
+
+    oranje = lambda: shirt((40, 120, 235), rng)  # noqa: E731
+    scheids = lambda: shirt((175, 180, 185), rng, ruis=8)  # noqa: E731
+    indeler = TeamIndeler()
+    indeler.train([oranje() for _ in range(30)] + [roodzwart() for _ in range(30)] + [scheids() for _ in range(28)])
+    o = indeler.voorspel([oranje() for _ in range(6)])
+    r = indeler.voorspel([roodzwart() for _ in range(6)])
+    s = indeler.voorspel([scheids() for _ in range(4)])
+    assert len(set(o)) == 1 and len(set(r)) == 1 and o[0] != r[0] and ONBEKEND not in (o[0], r[0])
+    assert set(s) == {ONBEKEND}
+
+
+def test_stemmer_draait_mee_na_wissel_en_knippen_op_team():
+    from korfbal_tracker.teams import team_knippen
+
+    s = TrackTeamStemmer(venster=10)
+    for b in range(30):
+        s.stem(1, 0, b)
+    for b in range(30, 45):
+        s.stem(1, 1, b)
+    assert s.team(1) == 1           # recent: team B
+    assert s.alle()[1] == 0         # hele track: meer A
+    # Een losse foute stem knipt niet; een echte wissel wel.
+    ruis = [(b, 0) for b in range(40)]
+    ruis[20] = (20, 1)
+    assert team_knippen(ruis) == []
+    knip = team_knippen(s.geschiedenis()[1])
+    assert len(knip) == 1 and 28 <= knip[0] <= 32
