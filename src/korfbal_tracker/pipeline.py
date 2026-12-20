@@ -57,9 +57,11 @@ class Instellingen:
     max_nummers_per_beeld: int = 6
     korf_per_seconde: float = 2.0
     """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
-    tracker: str = "botsort"
-    """"botsort" (houdt rekening met de meedraaiende camera) of "bytetrack" (de oude)."""
-    vasthouden_s: float = 4.0
+    tracker: str = "bytetrack"
+    """"bytetrack" of "botsort". BoT-SORT gaf op #15/#17 juist méér en kortere tracks, en is trager."""
+    camerabeweging: bool = True
+    """Camerabeweging per beeld schatten (camera.csv): het spelersgeheugen koppelt dan op plek op het veld."""
+    vasthouden_s: float = 3.0
     """Zo lang houdt de tracker een kwijtgeraakte speler vast voordat hij een nieuw volgnummer krijgt."""
 
 
@@ -206,11 +208,12 @@ def analyseer(
                     tijd = nr / info.fps
                     stopwatch = tijden.start("tracking_teams")
 
-                    if bewegingen is not None:
+                    if bewegingen is not None and inst.tracker == "botsort":
                         spelers = tracker.update(det.spelers, cmc_transform=bewegingen[j])
-                        camera.stap(nr, bewegingen[j])
                     else:
                         spelers = tracker.update(det.spelers)
+                    if camera is not None:
+                        camera.stap(nr, bewegingen[j])
                     spelers = spelers[spelers.tracker_id >= 0]  # alleen bevestigde tracks
                     uitsnedes, geldig = [], []
                     for xyxy, tid in zip(spelers.xyxy, spelers.tracker_id):
@@ -521,20 +524,23 @@ def maak_tracker(inst: Instellingen, fps_analyse: float):
 
     Ruimer dan de standaard: spelers met zekerheid 0,5-0,7 (gedraaid, half bedekt) mogen ook een
     track beginnen, en een kwijtgeraakte speler wordt ``vasthouden_s`` vastgehouden. BoT-SORT
-    schuift bovendien de verwachte plek van elke speler mee met de camera: bij het meedraaien na
-    een goal springen alle spelers in beeld, en ByteTrack raakte ze dan allemaal kwijt.
+    schuift ook de verwachte plek mee met de camera, maar gaf op echte wedstrijden (#15, #17)
+    meer en kortere tracks dan ByteTrack; daarom blijft ByteTrack de standaard. De
+    camerabeweging gebruiken we wel in het spelersgeheugen (camera.csv).
     """
+    from trackers import CMC, CMCConfig
+
     buffer = max(int(round(inst.vasthouden_s * fps_analyse)), 1)
-    if inst.tracker == "bytetrack":
-        from trackers import ByteTrackTracker
+    cmc = CMC(CMCConfig(method="sparseOptFlow", downscale=4)) if inst.camerabeweging or inst.tracker == "botsort" else None
+    if inst.tracker == "botsort":
+        from trackers import BoTSORTTracker
 
-        return ByteTrackTracker(frame_rate=fps_analyse, lost_track_buffer=buffer,
-                                track_activation_threshold=0.5, high_conf_det_threshold=0.5), None
-    from trackers import CMC, BoTSORTTracker, CMCConfig
+        return BoTSORTTracker(frame_rate=fps_analyse, lost_track_buffer=buffer, track_activation_threshold=0.5,
+                              high_conf_det_threshold=0.5, enable_cmc=False), cmc
+    from trackers import ByteTrackTracker
 
-    tracker = BoTSORTTracker(frame_rate=fps_analyse, lost_track_buffer=buffer, track_activation_threshold=0.5,
-                             high_conf_det_threshold=0.5, enable_cmc=False)
-    return tracker, CMC(CMCConfig(method="sparseOptFlow", downscale=4))
+    return ByteTrackTracker(frame_rate=fps_analyse, lost_track_buffer=buffer,
+                            track_activation_threshold=0.5, high_conf_det_threshold=0.5), cmc
 
 
 class _GpuVoorloper:

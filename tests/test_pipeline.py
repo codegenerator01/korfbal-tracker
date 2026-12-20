@@ -60,7 +60,7 @@ def test_pijplijn_eind_tot_eind(tmp_path):
 
     assert (uit / "analyse.mp4").stat().st_size > 0
     assert (uit / "balbezit.csv").exists()
-    assert (uit / "camera.csv").exists()  # BoT-SORT met camerabeweging is de standaard
+    assert (uit / "camera.csv").exists()  # camerabeweging staat standaard aan
     assert set(s.balbezit["procent_van_tijd"]) == {"A", "B", "onbekend"}
     assert "gpu_thread_detectie" in s.tijden and "tracking_teams" in s.tijden
     assert s.beelden_geanalyseerd == N
@@ -277,8 +277,10 @@ def test_camerapad_rekent_terug_naar_eerste_beeld(tmp_path):
     assert float(laatste["c"]) == 30.0 and float(laatste["a"]) == 1.0
 
 
-def test_pijplijn_met_oude_tracker(tmp_path):
+def test_pijplijn_met_botsort_en_zonder_camera(tmp_path):
     video = tmp_path / "wedstrijd.mp4"
     maak_video(video)
-    s = analyseer(video, tmp_path / "uit", NepDetector(), Instellingen(team_leer_beelden=10, tracker="bytetrack"))
-    assert s.beelden_geanalyseerd == N and not (tmp_path / "uit" / "camera.csv").exists()
+    s = analyseer(video, tmp_path / "a", NepDetector(), Instellingen(team_leer_beelden=10, tracker="botsort"))
+    assert s.beelden_geanalyseerd == N and (tmp_path / "a" / "camera.csv").exists()
+    s = analyseer(video, tmp_path / "b", NepDetector(), Instellingen(team_leer_beelden=10, camerabeweging=False))
+    assert s.beelden_geanalyseerd == N and not (tmp_path / "b" / "camera.csv").exists()

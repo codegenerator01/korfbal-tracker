@@ -22,7 +22,57 @@ import numpy as np
 import supervision as sv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from korfbal_tracker.pipeline import Instellingen, maak_tracker  # noqa: E402
+from korfbal_tracker.pipeline import CameraPad, Instellingen, maak_tracker  # noqa: E402
+from korfbal_tracker.spelers import SpelersGeheugen  # noqa: E402
+
+TEAM_NR = {"A": 0, "B": 1}
+
+
+def maak_camerapad(video: Path, per_beeld: dict, uit: Path) -> None:
+    from trackers import CMC, CMCConfig
+
+    cmc = CMC(CMCConfig(method="sparseOptFlow", downscale=4))
+    pad = CameraPad(uit)
+    cap = cv2.VideoCapture(str(video))
+    eerste = next(iter(per_beeld))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, eerste)
+    huidig = eerste - 1
+    for b, kaders in per_beeld.items():
+        while huidig < b - 1 and cap.grab():
+            huidig += 1
+        ok, frame = cap.read()
+        huidig += 1
+        if not ok:
+            break
+        pad.stap(b, cmc.estimate(frame, np.array([k for k, _, _ in kaders], dtype=float)))
+    pad.sluit()
+
+
+def vergelijk_geheugen(detecties: Path, camera: Path | None, fps: float, stap: int, minuten: float) -> None:
+    """Spelersgeheugen oud (v0.17) tegen nieuw, op de bestaande tracks. Zonder rugnummers: alleen
+    koppelen op plek en team, dus het aantal 'spelers' is hier een bovengrens."""
+    stemmen: dict[int, list] = defaultdict(list)
+    with open(detecties, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if r["soort"] == "speler":
+                stemmen[int(r["track_id"])].append((int(r["beeld"]), TEAM_NR.get(r["team"], -1)))
+    teams = {t: Counter(x for _, x in v).most_common(1)[0][0] for t, v in stemmen.items()}
+    varianten = [
+        ("oud v0.17", dict(fps=fps / stap, max_gat_s=1.5, max_afstand=3.0, afstand_per_s=0.0, team_min_s=0.0), False),
+        ("nieuw", dict(fps=fps), False),
+    ]
+    if camera is not None:
+        varianten.append(("nieuw+camera", dict(fps=fps), True))
+    for naam, args, met_camera in varianten:
+        g = SpelersGeheugen(**args)
+        if met_camera:
+            g.lees_camera(camera)
+        g.maak_stukken(detecties, {}, teams, stemmen)
+        g.koppel()
+        sp = g.spelers()
+        duur = [(p["laatste_beeld"] - p["eerste_beeld"]) / fps for p in sp]
+        print(f"geheugen {naam:13s} spelers {len(sp):5d}  per min {len(sp) / minuten:6.1f}  "
+              f"duur gem {statistics.mean(duur):5.1f} s  knippen {g.aantal_knippen()}")
 
 
 def lees_kaders(pad: Path, max_beelden: int | None):
@@ -91,6 +141,7 @@ def main() -> None:
     p.add_argument("video", type=Path)
     p.add_argument("detecties", type=Path)
     p.add_argument("--max-minuten", type=float, default=None)
+    p.add_argument("--alleen-geheugen", action="store_true", help="trackers overslaan, alleen spelersgeheugen")
     a = p.parse_args()
     cap = cv2.VideoCapture(str(a.video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
@@ -108,9 +159,26 @@ def main() -> None:
           f"{minuten:.1f} min, grootste x in csv {max_x:.0f}")
     if max_x > breedte * 1.05:
         print("let op: kaders lijken groter dan de video; resultaat camerabeweging is dan onbetrouwbaar")
-    for soort in ("bytetrack", "botsort"):
-        tracks, duur = speel_af(a.video, per_beeld, soort, fps, stap, schaal)
-        verslag(soort, tracks, fps, minuten, duur, len(beelden))
+    if not a.alleen_geheugen:
+        for soort in ("bytetrack", "botsort"):
+            tracks, duur = speel_af(a.video, per_beeld, soort, fps, stap, schaal)
+            verslag(soort, tracks, fps, minuten, duur, len(beelden))
+    # Spelersgeheugen op een uitsnede van detecties.csv (zelfde minuten).
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        deel = Path(tmp) / "detecties.csv"
+        eerste, laatste = beelden[0], beelden[-1]
+        with open(a.detecties, newline="", encoding="utf-8") as f, open(deel, "w", newline="", encoding="utf-8") as g:
+            lezer = csv.DictReader(f)
+            w = csv.DictWriter(g, fieldnames=lezer.fieldnames)
+            w.writeheader()
+            for r in lezer:
+                if eerste <= int(r["beeld"]) <= laatste:
+                    w.writerow(r)
+        camera = Path(tmp) / "camera.csv"
+        maak_camerapad(a.video, per_beeld, camera)
+        vergelijk_geheugen(deel, camera, fps, stap, minuten)
 
 
 if __name__ == "__main__":
