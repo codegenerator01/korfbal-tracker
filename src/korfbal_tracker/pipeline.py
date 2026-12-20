@@ -59,8 +59,10 @@ class Instellingen:
     """Hoe vaak per seconde video de korf gezocht wordt (alleen als er een korf-detector is)."""
     tracker: str = "bytetrack"
     """"bytetrack" of "botsort". BoT-SORT gaf op #15/#17 juist méér en kortere tracks, en is trager."""
-    camerabeweging: bool = True
-    """Camerabeweging per beeld schatten (camera.csv): het spelersgeheugen koppelt dan op plek op het veld."""
+    camerabeweging: bool = False
+    """Camerabeweging per beeld schatten (camera.csv), zodat het spelersgeheugen op plek op het veld koppelt.
+    Staat uit: op #15/#17 gaf het iets méér spelers-id's (44,6 tegen 41,6 per minuut). Wel de basis voor
+    het latere bovenaanzicht."""
     vasthouden_s: float = 3.0
     """Zo lang houdt de tracker een kwijtgeraakte speler vast voordat hij een nieuw volgnummer krijgt."""
 
