@@ -187,3 +187,49 @@ def test_voortgang_per_epoch_via_lightning_callback(monkeypatch):
 
     cb.on_train_epoch_end(SimpleNamespace(current_epoch=4, callback_metrics={"val/mAP_50": torch.tensor(0.61)}), None)
     assert meldingen == [(0.5, "trainen: epoch 5 van 10 · mAP50 0.61")] and info["map50"] == 0.61
+
+
+def test_spelers_vooraf_invullen_via_gpu(tmp_path):
+    from korfbal_tracker.worker.worker import Worker
+
+    cfg = Config(data_map=tmp_path / "ssd", worker_token="geheim", gpu_mac="")
+    client = TestClient(maak_app(cfg, wek_functie=lambda *a: None, start_planner=False))
+    video = tmp_path / "w.mp4"
+    maak_video(video)
+    v = client.post("/api/videos/upload", files={"bestand": ("w.mp4", video.read_bytes(), "video/mp4")}).json()
+    client.post("/api/annotaties", json={"video_id": v["id"], "aantal": 4})
+    lijst = client.get("/api/annotaties").json()["lijst"]
+    a, b = lijst[0]["id"], lijst[1]["id"]
+    # a: alleen een korf (klaar); b: heeft al een speler; de rest: leeg
+    client.put(f"/api/annotaties/{a}", json={"kaders": [{"klasse": "korf", "x1": 1, "y1": 1, "x2": 9, "y2": 9}], "status": "klaar"})
+    client.put(f"/api/annotaties/{b}", json={"kaders": [{"klasse": "speler", "x1": 1, "y1": 1, "x2": 9, "y2": 9}], "status": "klaar"})
+    job = client.post("/api/annotaties/spelers-invullen").json()
+    assert b not in job["instellingen"]["ids"] and a in job["instellingen"]["ids"]
+
+    def nep(zip_pad, uit_map, inst, voortgang):
+        namen = zipfile.ZipFile(zip_pad).namelist()
+        assert f"{a}.jpg" in namen
+        return {"soort": "voorannoteren", "kaders": {str(a): [[10, 20, 30, 60, 0.9], [0, 0, 5, 5, 0.3]]}}
+
+    worker = Worker("http://test", "geheim", tmp_path / "gpu", busy_bestand=None, voorannoteren=nep, client=client,
+                    voortgang_interval_s=0)
+    worker.http.headers["Authorization"] = "Bearer geheim"
+    assert worker.ronde() is True
+    na = client.get(f"/api/annotaties/{a}").json()
+    assert [k["klasse"] for k in na["kaders"]] == ["korf", "speler"]  # alleen de zekere speler erbij
+    assert na["status"] == "nieuw"  # even nakijken
+    assert client.get("/api/jobs").json()[0]["samenvatting"]["aangevuld"] == 1
+
+
+def test_gecombineerde_detector_neemt_spelers_van_standaardmodel():
+    from korfbal_tracker.detect import FrameDetecties, GecombineerdeDetector
+
+    leeg = sv.Detections.empty()
+    speler = sv.Detections(xyxy=np.array([[0, 0, 10, 30]], float), confidence=np.array([0.9]))
+    bal = sv.Detections(xyxy=np.array([[5, 5, 8, 8]], float), confidence=np.array([0.5]))
+    eigen = lambda f: FrameDetecties(spelers=leeg, bal=leeg, korven=bal)  # noqa: E731
+    eigen.kent_korf = True
+    standaard = lambda f: FrameDetecties(spelers=speler, bal=bal)  # noqa: E731
+    d = GecombineerdeDetector(eigen, standaard)
+    uit = d(np.zeros((40, 40, 3), np.uint8))
+    assert d.kent_korf and len(uit.spelers) == 1 and len(uit.bal) == 1 and len(uit.korven) == 1

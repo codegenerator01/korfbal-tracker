@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from .config import Config
@@ -55,6 +55,7 @@ class TrainVerzoek(BaseModel):
 
 MIN_TRAIN_BEELDEN = 10
 TRAINING = "training"
+VOORANNOTEREN = "voorannoteren"
 
 
 class AnnotatieMaakVerzoek(BaseModel):
@@ -288,6 +289,19 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             raise HTTPException(409, "Er loopt al een training")
         # video_id 0: een training hoort niet bij één video.
         job_id = db.nieuwe_job(0, {"soort": TRAINING, "model": v.model, "epochs": v.epochs, "beelden": klaar})
+        wekker.wek_als_nodig(direct=True)
+        return db.job(job_id)
+
+    @app.post("/api/annotaties/spelers-invullen")
+    def spelers_invullen():
+        """Laat de GPU-pc met het standaardmodel spelers zoeken in beelden waar nog geen spelers in staan."""
+        ids = [a["id"] for a in db.annotaties() if a["status"] != "overgeslagen"
+               and not any(k["klasse"] == "speler" for k in a["kaders"])]
+        if not ids:
+            raise HTTPException(409, "Alle beelden hebben al spelers")
+        if any(j["instellingen"].get("soort") == VOORANNOTEREN and j["status"] in ("wachtrij", "bezig") for j in db.jobs()):
+            raise HTTPException(409, "Dit loopt al")
+        job_id = db.nieuwe_job(0, {"soort": VOORANNOTEREN, "model": "medium", "ids": ids, "beelden": len(ids)})
         wekker.wek_als_nodig(direct=True)
         return db.job(job_id)
 
@@ -596,6 +610,19 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
         return {"job": {"id": job["id"], "video_id": job["video_id"], "video_naam": video.get("bestand"),
                         "instellingen": job["instellingen"]}}
 
+    @app.get("/api/worker/jobs/{job_id}/beelden.zip", dependencies=[Depends(alleen_worker)])
+    def worker_annotatiebeelden(job_id: int):
+        job = db.job(job_id)
+        if not job or job["instellingen"].get("soort") != VOORANNOTEREN:
+            raise HTTPException(404)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+            for i in job["instellingen"].get("ids", []):
+                a = db.annotatie(i)
+                if a and (cfg.annotatie_map / a["bestand"]).exists():
+                    z.write(cfg.annotatie_map / a["bestand"], f"{i}.jpg")
+        return Response(buf.getvalue(), media_type="application/zip")
+
     @app.get("/api/worker/jobs/{job_id}/dataset.zip", dependencies=[Depends(alleen_worker)])
     def worker_dataset(job_id: int):
         job = db.job(job_id)
@@ -649,6 +676,10 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             raise HTTPException(400, "Geen geldige zip")
         finally:
             tijdelijk.unlink(missing_ok=True)
+        if job["instellingen"].get("soort") == VOORANNOTEREN:
+            samenvatting = {k: v for k, v in samenvatting.items() if k != "kaders"} | \
+                {"aangevuld": _vul_spelers_in(samenvatting.get("kaders") or {})}
+        (cfg.data_map / f"korfbal-dataset-{job_id}.zip").unlink(missing_ok=True)
         db.job_klaar(job_id, samenvatting)
         if not job["instellingen"].get("ploegen") and (doel / "spelers.csv").exists():
             try:
@@ -656,6 +687,25 @@ def maak_app(cfg: Config, wek_functie=wek, start_planner: bool = True, downloade
             except Exception:  # een mislukte voorinvulling mag het resultaat niet blokkeren
                 log.exception("Ploegen automatisch aanmaken mislukt voor analyse %s", job_id)
         return {"ok": True}
+
+    def _vul_spelers_in(gevonden: dict, min_zekerheid: float = 0.5) -> int:
+        """Zet gevonden spelers in de annotaties die er nog geen hebben. Zulke beelden gaan terug
+        naar "te doen", zodat je ze nog even nakijkt (publiek of scheidsrechter weghalen)."""
+        aangevuld = 0
+        for sleutel, kaders in gevonden.items():
+            try:
+                a = db.annotatie(int(sleutel))
+            except ValueError:
+                continue
+            if not a or any(k["klasse"] == "speler" for k in a["kaders"]):
+                continue
+            nieuw = [{"klasse": "speler", "x1": k[0], "y1": k[1], "x2": k[2], "y2": k[3]}
+                     for k in kaders if len(k) >= 4 and (len(k) < 5 or k[4] >= min_zekerheid)]
+            if not nieuw:
+                continue
+            db.zet_annotatie(a["id"], a["kaders"] + nieuw, "nieuw" if a["status"] == "klaar" else a["status"])
+            aangevuld += 1
+        return aangevuld
 
     @app.post("/api/worker/jobs/{job_id}/fail", dependencies=[Depends(alleen_worker)])
     def worker_fout(job_id: int, f: Fout):
