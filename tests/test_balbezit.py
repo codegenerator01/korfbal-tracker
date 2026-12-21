@@ -51,3 +51,20 @@ def test_percentages():
     s = b.samenvatting()
     assert s["procent_van_bekend"] == {"A": 75.0, "B": 25.0}
     assert s["procent_van_tijd"]["onbekend"] == 0.0
+
+
+def test_verdediger_tegen_schutter_aan_krijgt_de_bal_niet():
+    import numpy as np
+
+    # Schutter (0) en verdediger (1) overlappen; de bal zit in beide kaders, maar bij de schutter
+    # helemaal bovenin (handen boven het hoofd), bij de verdediger lager.
+    kaders = np.array([[100, 100, 140, 200], [115, 90, 155, 210]], dtype=float)
+    bal = (125, 108)
+    assert dichtstbijzijnde_speler(bal, kaders, voorkeur=None) == 0  # bal zit hoger bij 0
+    # Wie de bal al had, houdt hem zolang hij net zo dichtbij is.
+    assert dichtstbijzijnde_speler(bal, kaders, voorkeur=1) == 1
+    b = Balbezit(fps=10)
+    tracks, teams = np.array([7, 8]), np.array([0, 1])
+    for _ in range(5):
+        s = b.update(np.array([[120, 103, 130, 113]]), kaders, tracks, teams)
+    assert s.bezitter == 7 and s.team == 0

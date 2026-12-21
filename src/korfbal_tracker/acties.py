@@ -66,6 +66,7 @@ class Instellingen:
     samenvoegen_s: float = 1.0
     """Beelden boven de korf die minder dan dit uit elkaar liggen zijn één schot."""
     assist_binnen_s: float = 5.0
+    bezit_herberekenen: bool = True
 
 
 def _getal(v: str | None) -> float | None:
@@ -84,6 +85,42 @@ def lees_korven(pad: Path) -> dict[int, list[tuple[int, tuple[float, float, floa
         for r in csv.DictReader(f):
             korven[int(r["beeld"])].append((int(r["korf"]), tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2"))))
     return korven
+
+
+def herbereken_bezit(detecties: Path) -> dict[int, int]:
+    """Bezitter (track) per beeld, opnieuw uitgerekend uit detecties.csv met de huidige regels van
+    balbezit.py. Zo profiteren ook oude analyses van verbeteringen, zonder de GPU-pc."""
+    import numpy as np
+
+    from .balbezit import Balbezit
+    from .teams import ONBEKEND
+
+    nr_van = {"A": 0, "B": 1}
+    per_beeld: dict[int, dict] = defaultdict(lambda: {"spelers": [], "tracks": [], "teams": [], "bal": None})
+    with open(detecties, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            b = per_beeld[int(r["beeld"])]
+            kader = [float(r[k]) for k in ("x1", "y1", "x2", "y2")]
+            if r["soort"] == "speler":
+                b["spelers"].append(kader)
+                b["tracks"].append(int(r["track_id"]))
+                b["teams"].append(nr_van.get(r["team"], ONBEKEND))
+            elif r["soort"] == "bal" and b["bal"] is None:
+                b["bal"] = kader
+    beelden = sorted(per_beeld)
+    if len(beelden) < 2 or not any(b["bal"] for b in per_beeld.values()):
+        return {}
+    stap = max(min(b2 - b1 for b1, b2 in zip(beelden, beelden[1:])), 1)
+    bezit = Balbezit(fps=25.0 / stap)  # fps doet hier alleen iets voor de tijd 'weg'; die gebruiken we niet
+    uit = {}
+    for nr in beelden:
+        b = per_beeld[nr]
+        status = bezit.update(np.array([b["bal"]]) if b["bal"] else None,
+                              np.array(b["spelers"], dtype=float).reshape(-1, 4),
+                              np.array(b["tracks"], dtype=int), np.array(b["teams"], dtype=int))
+        if status.bezitter is not None:
+            uit[nr] = status.bezitter
+    return uit
 
 
 def lees_teams(detecties: Path) -> dict[tuple[int, int], tuple[str, int | None, int | None]]:
@@ -124,19 +161,26 @@ def vind_acties(map_: Path, fps: float, identiteit: Identiteit | None = None,
     map_ = Path(map_)
     korven = lees_korven(map_ / "korven.csv")
     teams = lees_teams(map_ / "detecties.csv")
+    # Bezitter opnieuw uitrekenen (betere regels voor verdediger-tegen-aanvaller); lukt dat niet,
+    # dan wat er in balbezit.csv staat.
+    try:
+        nieuw_bezit = herbereken_bezit(map_ / "detecties.csv") if inst.bezit_herberekenen else {}
+    except Exception:  # pragma: no cover - oude of onvolledige bestanden
+        nieuw_bezit = {}
 
     contacten: list[Balcontact] = []
     punten: list[tuple[int, float, float, int]] = []  # (beeld, dx, dy, korf)
     with open(map_ / "balbezit.csv", newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             beeld = int(r["beeld"])
-            track = _int(r.get("bezitter_track"))
+            track = nieuw_bezit.get(beeld) if nieuw_bezit else _int(r.get("bezitter_track"))
             if track is not None and (not contacten or contacten[-1].track != track):
                 team, nummer, speler = teams.get((beeld, track), (r.get("bezit_team") or "?", None, None))
-                if speler is None:
-                    speler = _int(r.get("bezitter_speler"))
-                if nummer is None:
-                    nummer = _int(r.get("bezitter_rugnummer"))
+                if not nieuw_bezit:  # deze kolommen horen bij de bezitter uit balbezit.csv
+                    if speler is None:
+                        speler = _int(r.get("bezitter_speler"))
+                    if nummer is None:
+                        nummer = _int(r.get("bezitter_rugnummer"))
                 if identiteit is not None:
                     team, nummer = identiteit(track, speler, team, nummer)
                 contacten.append(Balcontact(beeld, track, speler, team, nummer))
